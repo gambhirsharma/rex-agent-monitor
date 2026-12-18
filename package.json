@@ -1,0 +1,16 @@
+{
+  "name": "rex-agent-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local dashboard for AI coding agents running on this machine and in Rex: memory, CPU, and what's behind it.",
+  "type": "module",
+  "scripts": {
+    "start": "bun src/server.ts",
+    "dev": "bun --watch src/server.ts",
+    "check": "bunx tsc --noEmit -p ."
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

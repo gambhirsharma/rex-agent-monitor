@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Monitor · Rex</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <h1>Agent Monitor</h1>
+      <span id="rexChip" class="chip">Rex …</span>
+    </div>
+    <div class="top-right">
+      <span id="updated" class="muted"></span>
+      <button id="pauseBtn" class="btn ghost" title="Pause live updates">Pause</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="tiles" class="tiles"></section>
+    <section id="hibBar" class="hibbar"></section>
+
+    <nav class="tabs">
+      <button data-tab="live" class="on">Live agents <span id="liveCount" class="count"></span></button>
+      <button data-tab="history">History <span id="histCount" class="count"></span></button>
+    </nav>
+
+    <section id="tab-live">
+    <section id="insights" class="insights"></section>
+
+    <section class="panel">
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="Filter by name, folder, session, pid…" />
+        <div id="appFilters" class="seg"></div>
+        <label class="check"><input id="idleOnly" type="checkbox" /> Idle only</label>
+        <select id="sortBy">
+          <option value="mem">Sort: memory</option>
+          <option value="cpu">Sort: CPU</option>
+          <option value="idle">Sort: idle longest</option>
+          <option value="age">Sort: oldest</option>
+          <option value="loc">Sort: Rex location</option>
+        </select>
+      </div>
+      <table class="agents">
+        <thead>
+          <tr>
+            <th>Agent</th>
+            <th>Where</th>
+            <th>State</th>
+            <th class="num">Memory</th>
+            <th>Last 3 min</th>
+            <th class="num">CPU</th>
+            <th class="num">Procs</th>
+            <th class="num">Uptime</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p id="empty" class="muted center" hidden>No agents match.</p>
+    </section>
+    </section>
+
+    <section id="tab-history" hidden>
+      <div class="toolbar panel" style="margin-bottom:12px">
+        <input id="hSearch" type="search" placeholder="Search history by title or folder…" />
+        <label class="check"><input id="hShowResumed" type="checkbox" checked /> Show reopened</label>
+      </div>
+      <div id="historyList" class="history"></div>
+      <p id="hEmpty" class="muted center" hidden>Nothing here yet. Agents that are auto-closed or hibernated show up here, and you can reopen them with one click.</p>
+      <details class="log"><summary>Activity log</summary><div id="hibLog"></div></details>
+    </section>
+  </main>
+
+  <aside id="drawer" class="drawer" hidden>
+    <div class="drawer-head">
+      <div id="dTitle"></div>
+      <button id="dClose" class="btn ghost" title="Close (Esc)">✕</button>
+    </div>
+    <div id="dBody" class="drawer-body"></div>
+  </aside>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card">
+      <h3 id="mTitle"></h3>
+      <div id="mText"></div>
+      <div class="modal-actions">
+        <button id="mCancel" class="btn ghost">Cancel</button>
+        <button id="mOk" class="btn danger">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

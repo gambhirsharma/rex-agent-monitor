@@ -1,0 +1,681 @@
+// Agent Monitor UI - vanilla JS, polls /api/snapshot every 2s.
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const H = { "content-type": "application/json", "x-rex-agents": "1" };
+
+// Fixed app -> categorical slot (color follows the app, never its rank).
+const APP_SLOT = { "claude-code": 1, opencode: 2, codex: 3, gemini: 4, aider: 5, "cursor-agent": 6, goose: 7, amp: 8 };
+const appColor = (app) => `var(--s${APP_SLOT[app] ?? 8})`;
+const SELF_C = "#9dc8f7"; // agent process itself (light step)
+const KIDS_C = "#257de0"; // child processes (dark step)
+const LVL_IC = { info: "ℹ", warning: "⚠", serious: "▲", critical: "⛔" };
+
+const S = { snap: null, paused: false, sel: null, detail: null, appFilter: new Set(), peek: null, peekKey: null, hib: null, hibCfgJson: "", tab: "live" };
+
+// ---------------------------------------------------------------- format
+const fmtKb = (kb) => (kb >= 1048576 ? `${(kb / 1048576).toFixed(2)} GB` : kb >= 1024 ? `${Math.round(kb / 1024)} MB` : `${Math.round(kb)} KB`);
+const fmtPct = (p) => (p >= 10 ? Math.round(p) : p.toFixed(1)) + "%";
+const dur = (ms) => {
+  const s = Math.max(0, ms / 1000);
+  if (s < 60) return `${Math.round(s)}s`;
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.round((s % 86400) / 3600)}h`;
+};
+const idleMs = (a) => (a.rex?.appState && a.rex.appState !== "working" && a.rex.appUpdatedAt ? Date.now() - Date.parse(a.rex.appUpdatedAt) : 0);
+const where = (a) => (a.rex ? `${a.rex.sessionLabel} › W${a.rex.windowIndex}` : "outside Rex");
+const shortPath = (p) => (p || "").replace(/^\/home\/[^/]+/, "~");
+
+// ---------------------------------------------------------------- data
+async function poll() {
+  if (!S.paused) {
+    try {
+      const r = await fetch("/api/snapshot");
+      const [snap, hib] = await Promise.all([r.json(), fetch("/api/hibernate").then((x) => x.json())]);
+      S.snap = snap;
+      S.hib = hib;
+      render();
+      renderHib();
+      const m = !S.sel && !poll.didHash && location.hash.match(/^#agent=(\d+:\d+)$/);
+      poll.didHash = true;
+      if (m && S.snap.agents.some((a) => a.key === m[1])) openDrawer(m[1]);
+      else if (S.sel) await loadDetail();
+    } catch (e) {
+      $("#updated").textContent = "Can't reach the monitor server";
+    }
+  }
+  setTimeout(poll, 2000);
+}
+
+async function loadDetail() {
+  const r = await fetch(`/api/agent/${S.sel}`);
+  if (!r.ok) {
+    S.detail = null;
+    $("#dBody").innerHTML = `<p class="muted">This agent has exited.</p>`;
+    return;
+  }
+  S.detail = await r.json();
+  renderDrawer();
+}
+
+// ---------------------------------------------------------------- render: top
+function render() {
+  const d = S.snap;
+  $("#updated").textContent = `Updated ${new Date(d.at).toLocaleTimeString()}`;
+  const chip = $("#rexChip");
+  chip.textContent = d.rex.ok ? `Rex · ${d.rex.server} · ${d.rex.blocks} blocks` : `Rex unavailable`;
+  chip.title = d.rex.error || "";
+
+  const sys = d.system;
+  const used = sys.totalKb - sys.availKb;
+  const agentKb = d.agents.reduce((s, a) => s + a.pssKb, 0);
+  const agentCpu = d.agents.reduce((s, a) => s + a.cpuPct, 0);
+  const swapUsed = sys.swapTotalKb - sys.swapFreeKb;
+  const working = d.agents.filter((a) => a.rex?.appState === "working").length;
+  const ramTone = sys.availKb / sys.totalKb < 0.1 ? "critical" : sys.availKb / sys.totalKb < 0.2 ? "warning" : null;
+
+  $("#tiles").innerHTML = `
+    <div class="tile">
+      <div class="label">RAM in use ${ramTone ? `<span class="flag ${ramTone}">${LVL_IC[ramTone]} low</span>` : ""}</div>
+      <div class="value">${fmtKb(used)} <span class="muted" style="font-size:14px">/ ${fmtKb(sys.totalKb)}</span></div>
+      <div class="meter" title="Agents ${fmtKb(agentKb)} · Other ${fmtKb(Math.max(0, used - agentKb))} · Available ${fmtKb(sys.availKb)}">
+        <span style="width:${(agentKb / sys.totalKb) * 100}%;background:${KIDS_C}"></span>
+        <span style="width:${(Math.max(0, used - agentKb) / sys.totalKb) * 100}%;background:#6a6a6a"></span>
+      </div>
+      <div class="sub"><span style="color:${KIDS_C}">■</span> agents · <span style="color:#6a6a6a">■</span> everything else · ${fmtKb(sys.availKb)} free</div>
+    </div>
+    <div class="tile">
+      <div class="label">Agents' memory</div>
+      <div class="value">${fmtKb(agentKb)}</div>
+      <div class="sub">${Math.round((agentKb / sys.totalKb) * 100)}% of RAM, counted by fair share (PSS)</div>
+    </div>
+    <div class="tile">
+      <div class="label">Agents running</div>
+      <div class="value">${d.agents.length}</div>
+      <div class="sub">${working} working · ${d.agents.length - working} idle or not reporting</div>
+    </div>
+    <div class="tile">
+      <div class="label">Agents' CPU</div>
+      <div class="value">${fmtPct(agentCpu)}</div>
+      <div class="sub">of ${sys.cpus * 100}% (${sys.cpus} cores) · load ${sys.load1.toFixed(2)}</div>
+    </div>
+    <div class="tile">
+      <div class="label">Swap ${sys.swapTotalKb && swapUsed / sys.swapTotalKb > 0.9 ? `<span class="flag serious">▲ full</span>` : ""}</div>
+      <div class="value">${fmtKb(swapUsed)} <span class="muted" style="font-size:14px">/ ${fmtKb(sys.swapTotalKb)}</span></div>
+      <div class="meter"><span style="width:${sys.swapTotalKb ? (swapUsed / sys.swapTotalKb) * 100 : 0}%;background:#6a6a6a"></span></div>
+    </div>`;
+
+  $("#insights").innerHTML = d.insights
+    .map((i) => `<div class="insight lvl-${i.level}"><span class="ic" aria-label="${i.level}">${LVL_IC[i.level]}</span><span>${esc(i.text)}</span></div>`)
+    .join("");
+
+  // app filter chips
+  const apps = [...new Set(d.agents.map((a) => a.app))];
+  $("#appFilters").innerHTML = apps
+    .map((app) => {
+      const a = d.agents.find((x) => x.app === app);
+      const n = d.agents.filter((x) => x.app === app).length;
+      return `<button data-app="${esc(app)}" class="${S.appFilter.has(app) ? "on" : ""}"><span class="dot" style="background:${appColor(app)}"></span>${esc(a.appName)} · ${n}</button>`;
+    })
+    .join("");
+
+  renderRows();
+}
+
+function filtered() {
+  const q = $("#search").value.trim().toLowerCase();
+  let list = S.snap.agents.filter((a) => {
+    if (S.appFilter.size && !S.appFilter.has(a.app)) return false;
+    if ($("#idleOnly").checked && idleMs(a) < 30 * 60_000) return false;
+    if (!q) return true;
+    const hay = [a.appName, a.cwd, a.cmd, a.pid, a.rex?.sessionLabel, a.rex?.title, a.rex?.appMsg, ...a.components.map((c) => c.label)].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+  const by = $("#sortBy").value;
+  const f = {
+    mem: (a, b) => b.pssKb - a.pssKb,
+    cpu: (a, b) => b.cpuPct - a.cpuPct,
+    idle: (a, b) => idleMs(b) - idleMs(a),
+    age: (a, b) => a.startedAt - b.startedAt,
+    loc: (a, b) => where(a).localeCompare(where(b)),
+  }[by];
+  return list.sort(f);
+}
+
+function sparkline(hist, w = 110, h = 26) {
+  if (!hist || hist.length < 2) return `<svg width="${w}" height="${h}"></svg>`;
+  const vals = hist.map((p) => p.mem);
+  const min = Math.min(...vals), max = Math.max(...vals);
+  const span = Math.max(max - min, max * 0.15, 10240); // don't amplify a few MB of noise into a cliff
+  const pts = vals.map((v, i) => `${((i / (vals.length - 1)) * (w - 4) + 2).toFixed(1)},${(h - 3 - ((v - min) / span) * (h - 6)).toFixed(1)}`);
+  const last = pts[pts.length - 1].split(",");
+  return `<svg width="${w}" height="${h}" class="spark"><polyline points="${pts.join(" ")}" fill="none" stroke="${KIDS_C}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${last[0]}" cy="${last[1]}" r="2.5" fill="${KIDS_C}"/></svg>`;
+}
+
+function stateBadge(a) {
+  const st = a.rex?.appState;
+  if (!st) return `<span class="badge"><span class="ic">◌</span>${a.rex ? "no status" : "unknown"}</span>`;
+  const idle = idleMs(a);
+  const label = st === "working" ? "working" : `${st}${idle ? ` · ${dur(idle)}` : ""}`;
+  return `<span class="badge ${st === "working" ? "working" : ""}" title="${esc(a.rex.appMsg || "")}"><span class="ic">${st === "working" ? "●" : "○"}</span>${esc(label)}</span>`;
+}
+
+function planLine(a) {
+  const p = a.plan;
+  if (!p) return "";
+  const dry = S.hib?.config.dryRun ? " (dry run)" : "";
+  if (p.state === "waiting") {
+    const left = p.closesAt - Date.now();
+    return `<div class="plan ${left < 3600_000 ? "soon" : ""}" title="Auto-closes after ${S.hib?.config.idleHours}h idle">☾ auto-close in ${dur(left)}${dry}</div>`;
+  }
+  if (p.state === "eligible") return `<div class="plan soon">☾ closing at next check${dry}</div>`;
+  if (p.state === "kept") return `<div class="plan" title="${esc(p.reason)}">📌 kept alive</div>`;
+  if (p.state === "blocked" && p.reason !== "Working") return `<div class="plan" title="${esc(p.reason)}">won't auto-close: ${esc(p.reason)}</div>`;
+  return "";
+}
+
+function renderRows() {
+  const list = filtered();
+  const maxKb = Math.max(...S.snap.agents.map((a) => a.pssKb), 1);
+  $("#empty").hidden = list.length > 0;
+  $("#rows").innerHTML = list
+    .map((a) => {
+      const kidsKb = Math.max(0, a.pssKb - a.self.pssKb);
+      const worst = a.hints.find((h) => h.level === "critical") || a.hints.find((h) => h.level === "serious") || a.hints.find((h) => h.level === "warning");
+      const sub = a.rex?.appMsg || a.rex?.title?.replace(/^[^\w~/]+\s*/, "") || shortPath(a.cwd);
+      return `<tr data-key="${a.key}" class="${S.sel === a.key ? "sel" : ""}">
+        <td>
+          <div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}
+            <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span>
+            ${worst ? `<span class="flags"><span class="flag ${worst.level}" title="${esc(worst.text)}">${LVL_IC[worst.level]}</span></span>` : ""}
+          </div>
+          <div class="agent-sub" title="${esc(sub)}">${esc(sub)}</div>
+        </td>
+        <td class="where">${esc(where(a))}<div class="muted" title="${esc(a.cwd)}">${esc(shortPath(a.cwd).split("/").slice(-2).join("/"))}</div></td>
+        <td>${stateBadge(a)}${planLine(a)}</td>
+        <td class="memcell num">
+          <div class="v">${fmtKb(a.pssKb)}</div>
+          <div class="bar" title="Agent process ${fmtKb(a.self.pssKb)} · child processes ${fmtKb(kidsKb)}">
+            <span style="width:${(a.self.pssKb / maxKb) * 100}%;background:${SELF_C}"></span>
+            <span style="width:${(kidsKb / maxKb) * 100}%;background:${KIDS_C}"></span>
+          </div>
+        </td>
+        <td class="sparkcell" data-key="${a.key}">${sparkline(a.history)}</td>
+        <td class="num">${fmtPct(a.cpuPct)}</td>
+        <td class="num">${a.procCount}</td>
+        <td class="num">${dur(Date.now() - a.startedAt)}</td>
+        <td><div class="actions">
+          <button class="btn small" data-act="analyze">Analyze</button>
+          ${a.rex ? `<button class="btn small ghost" data-act="jump" title="Focus this block in Rex">Jump</button>` : ""}
+          <button class="btn small danger" data-act="kill" title="Stop this agent and all its child processes">Stop</button>
+        </div></td>
+      </tr>`;
+    })
+    .join("");
+}
+
+// ---------------------------------------------------------------- drawer
+function openDrawer(key) {
+  S.sel = key;
+  S.peek = S.peekKey === key ? S.peek : null;
+  $("#drawer").hidden = false;
+  history.replaceState(null, "", `#agent=${key}`);
+  $("#dBody").innerHTML = `<p class="muted">Loading…</p>`;
+  renderRows();
+  loadDetail();
+}
+function closeDrawer() {
+  S.sel = null;
+  S.detail = null;
+  $("#drawer").hidden = true;
+  history.replaceState(null, "", location.pathname);
+  renderRows();
+}
+
+function breakdown(a) {
+  // Agent process + top components; the rest folds into "Other". Colors are assigned
+  // by component pid order (stable while components live), not by size rank.
+  const top = a.components.filter((c) => c.pssKb > 0).slice(0, 6);
+  const rest = a.components.slice(6).reduce((s, c) => s + c.pssKb, 0) + a.components.slice(0, 6).filter((c) => c.pssKb <= 0).reduce((s, c) => s + c.pssKb, 0);
+  // The agent itself wears its app color; components take the remaining slots in order.
+  const selfSlot = APP_SLOT[a.app] ?? 8;
+  const slots = [1, 2, 3, 4, 5, 6, 7, 8].filter((n) => n !== selfSlot);
+  const byPid = [...top].sort((x, y) => x.pid - y.pid);
+  const color = new Map(byPid.map((c, i) => [c.pid, `var(--s${slots[i]})`]));
+  const segs = [{ label: `${a.appName} process`, kb: a.self.pssKb, color: appColor(a.app) }, ...top.map((c) => ({ label: c.label, kb: c.pssKb, color: color.get(c.pid), pid: c.pid }))];
+  if (rest > 0) segs.push({ label: "Other children", kb: rest, color: "var(--other)" });
+  return { segs, color };
+}
+
+function memChart(hist) {
+  const W = 700, Hh = 160, L = 52, R = 10, T = 10, B = 22;
+  if (!hist || hist.length < 2) return `<p class="muted">Collecting samples…</p>`;
+  const vals = hist.map((p) => p.mem);
+  const max = Math.max(...vals) * 1.1, min = 0;
+  const t0 = hist[0].t, t1 = hist[hist.length - 1].t;
+  const x = (t) => L + ((t - t0) / Math.max(t1 - t0, 1)) * (W - L - R);
+  const y = (v) => T + (1 - (v - min) / (max - min || 1)) * (Hh - T - B);
+  const ticks = [0, max / 2, max].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmtKb(v)}</text>`).join("");
+  const path = hist.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.mem).toFixed(1)}`).join("");
+  const area = `${path}L${x(t1)},${y(0)}L${x(t0)},${y(0)}Z`;
+  return `<div class="chart" id="memChart" data-l="${L}" data-r="${R}" data-w="${W}">
+    <svg viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none">
+      <g class="axis">${ticks}
+        <text x="${L}" y="${Hh - 4}">${dur(t1 - t0)} ago</text><text x="${W - R}" y="${Hh - 4}" text-anchor="end">now</text></g>
+      <path d="${area}" fill="${KIDS_C}" fill-opacity="0.12"/>
+      <path d="${path}" fill="none" stroke="${KIDS_C}" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      <line id="xhair" y1="${T}" y2="${Hh - B}" stroke="var(--axis)" stroke-width="1" vector-effect="non-scaling-stroke" visibility="hidden"/>
+    </svg></div>`;
+}
+
+function renderDrawer() {
+  const a = S.detail;
+  if (!a) return;
+  const { segs, color } = breakdown(a);
+  const total = segs.reduce((s, x) => s + x.kb, 0) || 1;
+  const g = a.growthKbPerMin;
+
+  $("#dTitle").innerHTML = `<h2><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)} <span class="muted" style="font-size:13px;font-weight:400">pid ${a.pid}</span></h2>
+    <div class="muted">${esc(where(a))}${a.rex?.title ? ` · ${esc(a.rex.title)}` : ""}</div>`;
+
+  const scrollTop = $("#dBody").scrollTop;
+  $("#dBody").innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><div class="label">Memory (whole tree)</div><div class="value">${fmtKb(a.pssKb)}</div></div>
+      <div class="kpi"><div class="label">Agent process heap</div><div class="value">${fmtKb(a.self.anonKb)}</div></div>
+      <div class="kpi"><div class="label">CPU</div><div class="value">${fmtPct(a.cpuPct)}</div></div>
+      <div class="kpi"><div class="label">Trend</div><div class="value">${g === null ? "…" : `${g >= 0 ? "+" : "−"}${fmtKb(Math.abs(g))}/min`}</div></div>
+    </div>
+    <div class="action-row">
+      ${a.rex ? `<button class="btn" data-dact="jump">Jump to block in Rex</button><button class="btn" data-dact="peek">${S.peek ? "Refresh terminal" : "Show terminal"}</button>` : ""}
+      ${a.plan?.sessionId ? `<button class="btn primary" data-dact="hibernate" title="Save to History and close. You can reopen it later from the History tab.">Hibernate now</button>
+      <button class="btn" data-dact="keep">${a.plan.state === "kept" ? "Allow auto-close" : "📌 Keep alive"}</button>` : ""}
+      <button class="btn danger" data-dact="term">Stop agent (SIGTERM)</button>
+      <button class="btn danger" data-dact="kill">Force kill (SIGKILL)</button>
+      ${a.rex ? `<button class="btn danger" data-dact="close">Close Rex block</button>` : ""}
+    </div>
+
+    <h3>Why it's using memory</h3>
+    ${a.hints.length ? a.hints.map((h) => `<div class="insight lvl-${h.level}" style="margin-bottom:6px"><span class="ic">${LVL_IC[h.level]}</span><span>${esc(h.text)}</span></div>`).join("") : `<p class="muted">Nothing unusual found.</p>`}
+
+    <h3>Memory breakdown</h3>
+    <div class="stack" id="stack">${segs.map((s, i) => `<span data-i="${i}" style="width:${(s.kb / total) * 100}%;background:${s.color}"></span>`).join("")}</div>
+    <div class="legend">${segs.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)} · ${fmtKb(s.kb)}</span>`).join("")}</div>
+    <table class="comp">
+      <thead><tr><th>Component</th><th class="num">Memory</th><th class="num">CPU</th><th class="num">Procs</th><th></th></tr></thead>
+      <tbody>
+        <tr><td><span class="dot" style="background:${appColor(a.app)}"></span> ${esc(a.appName)} process itself <span class="cat">agent</span></td><td class="num">${fmtKb(a.self.pssKb)}</td><td class="num">${fmtPct(a.self.cpuPct)}</td><td class="num">1</td><td></td></tr>
+        ${a.components
+          .map(
+            (c) => `<tr><td><span class="dot" style="background:${color.get(c.pid) ?? "var(--other)"}"></span> ${esc(c.label)} <span class="cat">${c.category}${c.hasBrowser ? " · browser" : ""}</span></td>
+          <td class="num">${fmtKb(c.pssKb)}</td><td class="num">${fmtPct(c.cpuPct)}</td><td class="num">${c.procCount}</td>
+          <td class="num"><button class="btn small danger" data-kill-comp="${c.pid}:${c.startTicks}" data-label="${esc(c.label)}" data-n="${c.procCount}" data-kb="${c.pssKb}">Kill</button></td></tr>`,
+          )
+          .join("")}
+      </tbody>
+    </table>
+
+    <h3>Memory over time</h3>
+    ${memChart(a.history)}
+
+    ${S.peek && S.peekKey === a.key ? `<h3>Terminal (last lines)</h3><pre class="peek">${esc(S.peek)}</pre>` : ""}
+
+    <h3>Details</h3>
+    <div class="kv">
+      <div>Folder</div><div class="mono">${esc(a.cwd)}</div>
+      <div>Command</div><div class="mono">${esc(a.cmd)}</div>
+      <div>Started</div><div>${new Date(a.startedAt).toLocaleString()} (${dur(Date.now() - a.startedAt)} ago)</div>
+      <div>Status</div><div>${esc(a.rex?.appState ?? "—")}${a.rex?.appMsg ? ` · ${esc(a.rex.appMsg)}` : ""}</div>
+      <div>Session</div><div>${a.plan?.sessionId ? `${esc(a.plan.title)} <span class="muted mono">${esc(a.plan.sessionId)}</span>` : `<span class="muted">${esc(a.plan?.reason ?? "unknown")}</span>`}</div>
+      <div>Auto-close</div><div>${a.plan?.state === "waiting" ? `in ${dur(a.plan.closesAt - Date.now())}` : esc(a.plan?.reason ?? "—")}</div>
+      <div>RSS / swap</div><div>${fmtKb(a.rssKb)} RSS (counts shared pages more than once) · ${fmtKb(a.swapKb)} swapped</div>
+      <div>Threads</div><div>${a.threads} threads · ${a.fds >= 0 ? `${a.fds} open files` : ""}</div>
+      ${a.rex ? `<div>Rex block</div><div class="mono">${esc(a.rex.blockId)}</div>` : `<div>Parent</div><div>${esc(a.parentDesc)}</div>`}
+    </div>
+
+    <h3>Process tree (${a.tree.length})</h3>
+    <table class="tree">
+      <thead><tr><th>Process</th><th class="num">PSS</th><th class="num">Heap</th><th class="num">CPU</th><th class="num">PID</th></tr></thead>
+      <tbody>${a.tree
+        .map(
+          (r) => `<tr title="${esc(r.cmd)}"><td class="cmd" style="padding-left:${8 + r.depth * 14}px">${r.depth ? "└ " : ""}<b>${esc(r.name)}</b> <span class="muted">${esc(r.cmd.slice(0, 140))}</span></td>
+          <td class="num">${fmtKb(r.pssKb)}</td><td class="num">${fmtKb(r.anonKb)}</td><td class="num">${fmtPct(r.cpuPct)}</td><td class="num muted">${r.pid}</td></tr>`,
+        )
+        .join("")}</tbody>
+    </table>`;
+  $("#dBody").scrollTop = scrollTop;
+
+  // hover: stacked bar
+  $("#stack").addEventListener("mousemove", (e) => {
+    const i = e.target.dataset?.i;
+    if (i === undefined) return hideTip();
+    const s = segs[i];
+    showTip(e, `<b>${esc(s.label)}</b><br>${fmtKb(s.kb)} · ${Math.round((s.kb / total) * 100)}%`);
+  });
+  $("#stack").addEventListener("mouseleave", hideTip);
+
+  // hover: crosshair on the time chart
+  const ch = $("#memChart");
+  if (ch) {
+    const svg = ch.querySelector("svg"), xh = ch.querySelector("#xhair");
+    const L = +ch.dataset.l, R = +ch.dataset.r, W = +ch.dataset.w;
+    svg.addEventListener("mousemove", (e) => {
+      const rect = svg.getBoundingClientRect();
+      const vx = ((e.clientX - rect.left) / rect.width) * W;
+      const f = Math.min(1, Math.max(0, (vx - L) / (W - L - R)));
+      const h = a.history;
+      const t = h[0].t + f * (h[h.length - 1].t - h[0].t);
+      let best = h[0];
+      for (const p of h) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+      const px = L + ((best.t - h[0].t) / Math.max(h[h.length - 1].t - h[0].t, 1)) * (W - L - R);
+      xh.setAttribute("x1", px); xh.setAttribute("x2", px); xh.setAttribute("visibility", "visible");
+      showTip(e, `${new Date(best.t).toLocaleTimeString()}<br><b>${fmtKb(best.mem)}</b> · CPU ${fmtPct(best.cpu)}`);
+    });
+    svg.addEventListener("mouseleave", () => { xh.setAttribute("visibility", "hidden"); hideTip(); });
+  }
+}
+
+// ---------------------------------------------------------------- actions
+function confirmBox(title, html, okLabel = "Confirm") {
+  return new Promise((resolve) => {
+    $("#mTitle").textContent = title;
+    $("#mText").innerHTML = html;
+    $("#mOk").textContent = okLabel;
+    $("#modal").hidden = false;
+    const done = (v) => { $("#modal").hidden = true; $("#mOk").onclick = $("#mCancel").onclick = null; resolve(v); };
+    $("#mOk").onclick = () => done(true);
+    $("#mCancel").onclick = () => done(false);
+  });
+}
+
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (t.hidden = true), 3500);
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: H, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+const agentByKey = (k) => S.snap?.agents.find((a) => a.key === k) || (S.detail?.key === k ? S.detail : null);
+
+async function stopAgent(a, signal = "TERM") {
+  const ok = await confirmBox(
+    signal === "KILL" ? "Force kill agent?" : "Stop agent?",
+    `<p><b>${esc(a.appName)}</b> (pid ${a.pid}) in ${esc(where(a))}<br><span class="muted">${esc(shortPath(a.cwd))}</span></p>
+     <p>This sends ${signal === "KILL" ? "<b>SIGKILL</b>, which ends it immediately with no chance to save," : "<b>SIGTERM</b>, which asks it to exit,"} to the agent and all <b>${a.procCount - 1}</b> of its child processes (MCP servers, browsers, running tools). That frees about <b>${fmtKb(a.pssKb)}</b>.</p>
+     ${a.rex?.appState === "working" ? `<p class="flag critical">⛔ This agent is working right now.</p>` : ""}
+     ${a.rex ? `<p class="muted">The Rex block stays open and returns to its shell.</p>` : ""}`,
+    signal === "KILL" ? "Force kill" : "Stop agent",
+  );
+  if (!ok) return;
+  try {
+    const r = await post("/api/kill", { pid: a.pid, startTicks: a.startTicks, signal });
+    toast(`Sent ${r.signal} to ${r.results.filter((x) => x.ok).length} processes`);
+  } catch (e) { toast(`Failed: ${e.message}`); }
+}
+
+async function killComponent(pid, startTicks, label, n, kb) {
+  const ok = await confirmBox(
+    "Kill component?",
+    `<p><b>${esc(label)}</b> (pid ${pid}, ${n} processes, ${fmtKb(kb)})</p>
+     <p>Sends SIGTERM to this process and its children. The agent keeps running, but tools from this component stop working until the agent restarts it. For MCP servers, Claude Code's <code>/mcp</code> command can reconnect it.</p>`,
+    "Kill component",
+  );
+  if (!ok) return;
+  try {
+    const r = await post("/api/kill", { pid, startTicks, signal: "TERM" });
+    toast(`Sent ${r.signal} to ${r.results.filter((x) => x.ok).length} processes`);
+  } catch (e) { toast(`Failed: ${e.message}`); }
+}
+
+async function closeBlock(a) {
+  const ok = await confirmBox(
+    "Close Rex block?",
+    `<p>This closes the Rex terminal block <b>${esc(where(a))}</b> (${esc(a.rex.title || a.rex.blockLabel)}), and with it the shell and everything running in it, including <b>${esc(a.appName)}</b>.</p>`,
+    "Close block",
+  );
+  if (!ok) return;
+  try { await post("/api/rex/close", { key: a.key }); toast("Block closed"); closeDrawer(); } catch (e) { toast(`Failed: ${e.message}`); }
+}
+
+async function jump(a) {
+  try { await post("/api/rex/focus", { key: a.key }); toast(`Focused ${where(a)} in Rex`); } catch (e) { toast(`Failed: ${e.message}`); }
+}
+
+async function peek(a) {
+  const r = await fetch(`/api/capture?key=${encodeURIComponent(a.key)}`);
+  const j = await r.json();
+  S.peek = j.text ?? `Error: ${j.error}`;
+  S.peekKey = a.key;
+  renderDrawer();
+}
+
+// ---------------------------------------------------------------- hibernate / history
+async function hibernateNow(a) {
+  const ok = await confirmBox(
+    "Hibernate this agent?",
+    `<p><b>${esc(a.plan.title)}</b><br><span class="muted">${esc(a.appName)} · ${esc(where(a))} · ${esc(shortPath(a.cwd))}</span></p>
+     <p>It's saved to <b>History</b> and then closed with all its child processes, freeing about <b>${fmtKb(a.pssKb)}</b>. Click <b>Resume</b> in History to reopen the same conversation in a new Rex window.</p>
+     ${a.rex?.appState === "working" ? `<p class="flag critical">⛔ This agent is working right now.</p>` : ""}`,
+    "Hibernate",
+  );
+  if (!ok) return;
+  try {
+    await post("/api/hibernate/now", { key: a.key });
+    toast("Hibernated. It's in History now.");
+    closeDrawer();
+  } catch (e) { toast(`Failed: ${e.message}`); }
+}
+
+async function keepAlive(a, keep) {
+  try {
+    await post("/api/hibernate/keep", { sessionId: a.plan.sessionId, keep });
+    toast(keep ? "Pinned. This agent won't be auto-closed." : "It can be auto-closed again.");
+    loadDetail();
+  } catch (e) { toast(`Failed: ${e.message}`); }
+}
+
+async function setCfg(patch) {
+  try {
+    S.hib.config = await post("/api/hibernate/config", patch);
+    S.hibCfgJson = "";
+    renderHib();
+  } catch (e) { toast(`Failed: ${e.message}`); }
+}
+
+function renderHib() {
+  const h = S.hib;
+  if (!h) return;
+  const c = h.config;
+  const agents = S.snap?.agents ?? [];
+  const waiting = agents.filter((a) => a.plan?.state === "waiting").sort((x, y) => x.plan.closesAt - y.plan.closesAt);
+  const due = agents.filter((a) => a.plan?.state === "eligible");
+  const live = h.history.filter((e) => e.status === "hibernated").length;
+  $("#liveCount").textContent = agents.length;
+  $("#histCount").textContent = live || "";
+
+  // Don't clobber the hours input while someone is typing in it.
+  const cfgJson = JSON.stringify(c) + due.length + (waiting[0]?.key ?? "") + Math.floor(Date.now() / 60000);
+  if (cfgJson !== S.hibCfgJson && !$("#hibBar").contains(document.activeElement)) {
+    S.hibCfgJson = cfgJson;
+    const next = due.length
+      ? `${due.length} agent${due.length > 1 ? "s" : ""} ${c.dryRun ? "would be closed (dry run)" : "closing at the next check"}`
+      : waiting.length
+        ? `Next: “${esc(waiting[0].plan.title)}” in ${dur(waiting[0].plan.closesAt - Date.now())}`
+        : "No agents waiting to close";
+    $("#hibBar").innerHTML = `
+      <span class="title">☾ Auto-close idle agents</span>
+      <label class="switch"><input type="checkbox" id="cfgEnabled" ${c.enabled ? "checked" : ""}/> On</label>
+      <label class="switch">after <input type="number" id="cfgHours" min="0.25" max="168" step="0.5" value="${c.idleHours}"/> hours idle</label>
+      <label class="switch" title="Log what would be closed, but close nothing"><input type="checkbox" id="cfgDry" ${c.dryRun ? "checked" : ""}/> Dry run</label>
+      <label class="switch" title="Also close the Rex block once the agent exits (only if nothing else runs in it)"><input type="checkbox" id="cfgBlock" ${c.closeBlock ? "checked" : ""}/> Close Rex block too</label>
+      ${c.enabled && c.dryRun ? `<span class="dry">dry run: nothing is closed</span>` : ""}
+      <span class="next">${c.enabled ? next : "Off"}</span>`;
+  }
+  if (S.tab === "history") renderHistory();
+}
+
+function renderHistory() {
+  const h = S.hib;
+  const q = $("#hSearch").value.trim().toLowerCase();
+  const showResumed = $("#hShowResumed").checked;
+  const list = h.history.filter((e) => (showResumed || e.status === "hibernated") && (!q || `${e.title} ${e.cwd} ${e.rexSessionLabel}`.toLowerCase().includes(q)));
+  $("#hEmpty").hidden = list.length > 0;
+  let lastDay = "";
+  $("#historyList").innerHTML = list
+    .map((e) => {
+      const day = new Date(e.hibernatedAt).toDateString();
+      const header = day !== lastDay ? `<div class="day">${day === new Date().toDateString() ? "Today" : esc(day)}</div>` : "";
+      lastDay = day;
+      const resumed = e.status === "resumed";
+      return `${header}<div class="hcard ${resumed ? "resumed" : ""}" data-id="${esc(e.id)}">
+        <span class="dot" style="background:${appColor(e.app)}"></span>
+        <div class="main">
+          <div class="htitle">${esc(e.title)}</div>
+          <div class="meta" title="${esc(e.cwd)}">${esc(e.appName)} · ${esc(shortPath(e.cwd))}${e.rexSessionLabel ? ` · was in ${esc(e.rexSessionLabel)} › W${e.rexWindowIndex}` : ""}</div>
+          <div class="meta">${resumed ? `Reopened ${new Date(e.resumedAt).toLocaleString()}` : `${e.trigger === "auto" ? "Auto-closed" : "Hibernated"} ${new Date(e.hibernatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`} · last active ${dur(e.hibernatedAt - e.lastActiveAt)} before closing · freed ${fmtKb(e.memKb)}</div>
+        </div>
+        <div class="btns">
+          <button class="btn ${resumed ? "" : "primary"}" data-h="resume">${resumed ? "Open again" : "▶ Resume"}</button>
+          <button class="btn ghost" data-h="copy" title="${esc(e.resumeCmd.join(" "))}">Copy command</button>
+          <button class="btn ghost" data-h="remove" title="Remove from history (the conversation itself is kept)">✕</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+  $("#hibLog").innerHTML = h.log.length ? h.log.map((l) => `<div>${new Date(l.at).toLocaleString()} · ${esc(l.text)}</div>`).join("") : `<div>No activity yet.</div>`;
+}
+
+$("#historyList").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("[data-h]");
+  if (!btn) return;
+  const id = btn.closest(".hcard").dataset.id;
+  const e = S.hib.history.find((x) => x.id === id);
+  if (btn.dataset.h === "resume") {
+    btn.disabled = true;
+    btn.textContent = "Opening…";
+    try {
+      await post("/api/hibernate/resume", { id });
+      toast(`Reopened “${e.title}” in a new Rex window`);
+      S.hib = await fetch("/api/hibernate").then((x) => x.json());
+      renderHistory();
+    } catch (err) {
+      toast(`Couldn't resume: ${err.message}`);
+      btn.disabled = false;
+    }
+  } else if (btn.dataset.h === "copy") {
+    const cmd = `cd ${JSON.stringify(e.cwd)} && ${e.resumeCmd.join(" ")}`;
+    await navigator.clipboard?.writeText(cmd).catch(() => {});
+    toast(`Copied: ${cmd}`);
+  } else if (btn.dataset.h === "remove") {
+    if (!(await confirmBox("Remove from history?", `<p>“${esc(e.title)}” is removed from this list. The conversation itself isn't deleted, so you can still open it with <code>${esc(e.resumeCmd.join(" "))}</code>.</p>`, "Remove"))) return;
+    await post("/api/hibernate/remove", { id });
+    S.hib.history = S.hib.history.filter((x) => x.id !== id);
+    renderHib();
+  }
+});
+
+$("#hibBar").addEventListener("change", (e) => {
+  const id = e.target.id;
+  if (id === "cfgEnabled") setCfg({ enabled: e.target.checked });
+  if (id === "cfgDry") setCfg({ dryRun: e.target.checked });
+  if (id === "cfgBlock") setCfg({ closeBlock: e.target.checked });
+  if (id === "cfgHours") {
+    const v = parseFloat(e.target.value);
+    if (v >= 0.25 && v <= 168) setCfg({ idleHours: v });
+    else toast("Enter between 0.25 and 168 hours");
+  }
+});
+
+document.querySelector(".tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tab]");
+  if (!b) return;
+  S.tab = b.dataset.tab;
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  $("#tab-live").hidden = S.tab !== "live";
+  $("#tab-history").hidden = S.tab !== "history";
+  history.replaceState(null, "", S.tab === "history" ? "#history" : location.pathname);
+  if (S.tab === "history") renderHistory();
+});
+["#hSearch", "#hShowResumed"].forEach((x) => $(x).addEventListener("input", () => S.hib && renderHistory()));
+if (location.hash === "#history") setTimeout(() => document.querySelector('.tabs button[data-tab="history"]').click());
+
+// ---------------------------------------------------------------- tooltip
+function showTip(e, html) {
+  const t = $("#tooltip");
+  t.innerHTML = html;
+  t.hidden = false;
+  const x = Math.min(e.clientX + 14, window.innerWidth - t.offsetWidth - 8);
+  t.style.left = `${x}px`;
+  t.style.top = `${e.clientY + 14}px`;
+}
+const hideTip = () => ($("#tooltip").hidden = true);
+
+// ---------------------------------------------------------------- events
+$("#rows").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-key]");
+  if (!tr) return;
+  const a = agentByKey(tr.dataset.key);
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  if (act === "kill") return stopAgent(a);
+  if (act === "jump") return jump(a);
+  openDrawer(tr.dataset.key);
+});
+$("#rows").addEventListener("mousemove", (e) => {
+  const cell = e.target.closest(".sparkcell");
+  if (!cell) return hideTip();
+  const a = agentByKey(cell.dataset.key);
+  const h = a?.history ?? [];
+  if (h.length < 2) return hideTip();
+  const d = h[h.length - 1].mem - h[0].mem;
+  const vals = h.map((p) => p.mem);
+  showTip(e, `Last ${dur(h[h.length - 1].t - h[0].t)}<br>now <b>${fmtKb(h[h.length - 1].mem)}</b> · change ${d >= 0 ? "+" : "−"}${fmtKb(Math.abs(d))}<br>min ${fmtKb(Math.min(...vals))} · max ${fmtKb(Math.max(...vals))}`);
+});
+$("#rows").addEventListener("mouseleave", hideTip);
+
+$("#dBody").addEventListener("click", (e) => {
+  const a = S.detail;
+  if (!a) return;
+  const act = e.target.closest("[data-dact]")?.dataset.dact;
+  if (act === "jump") return jump(a);
+  if (act === "peek") return peek(a);
+  if (act === "term") return stopAgent(a, "TERM");
+  if (act === "kill") return stopAgent(a, "KILL");
+  if (act === "close") return closeBlock(a);
+  if (act === "hibernate") return hibernateNow(a);
+  if (act === "keep") return keepAlive(a, a.plan.state !== "kept");
+  const kc = e.target.closest("[data-kill-comp]");
+  if (kc) {
+    const [pid, st] = kc.dataset.killComp.split(":").map(Number);
+    return killComponent(pid, st, kc.dataset.label, +kc.dataset.n, +kc.dataset.kb);
+  }
+});
+
+$("#appFilters").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-app]");
+  if (!b) return;
+  const app = b.dataset.app;
+  S.appFilter.has(app) ? S.appFilter.delete(app) : S.appFilter.add(app);
+  render();
+});
+["#search", "#idleOnly", "#sortBy"].forEach((s) => $(s).addEventListener("input", () => S.snap && renderRows()));
+$("#dClose").onclick = closeDrawer;
+$("#pauseBtn").onclick = () => {
+  S.paused = !S.paused;
+  $("#pauseBtn").textContent = S.paused ? "Resume" : "Pause";
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (!$("#modal").hidden) $("#mCancel").click();
+    else if (S.sel) closeDrawer();
+  }
+});
+
+poll();

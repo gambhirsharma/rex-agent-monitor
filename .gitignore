@@ -1,0 +1,4 @@
+node_modules/
+target/
+# runtime state written by the server
+data/*.json

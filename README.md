@@ -1,0 +1,59 @@
+# Rex Agent Monitor
+
+A local dashboard listing every AI coding agent on this machine (Claude Code, opencode, Codex, Gemini CLI, Aider, Goose, Amp, Crush, Qwen, Copilot, Cursor Agent, plus Ollama/llama.cpp runtimes). It shows each agent's memory and CPU, explains where that memory comes from, and lets you stop the agents you don't need.
+
+```sh
+bun install      # dev types only; there are no runtime dependencies
+bun start        # then open http://127.0.0.1:7777
+```
+
+Settings come from environment variables: `PORT` (default 7777), `HOST` (default 127.0.0.1), `REX_BIN`, and `REX_SERVER` (the Rex host label to query instead of the local server).
+
+## How it works
+
+- **Processes**: `/proc` is scanned every 2s. An agent is the outermost process that matches a known agent signature. Its whole process tree is counted as part of it: MCP servers, headless browsers, language servers and running tool commands.
+- **Memory** is **PSS** (proportional set size) from `smaps_rollup`, so pages shared between processes (Chrome especially) are counted only once. RSS is shown as well for comparison.
+- **Rex**: `rex api call` maps each agent to its session, window and block, and reads the `program_status` that agents report to Rex: working, idle or done, the current task, and how long since the last update.
+- **Analysis** produces hints for each agent: which child processes dominate, headless browsers, a large agent heap (a long conversation), memory growth per minute, swap use, and agents that have been idle for a long time while holding memory. It also gives machine-wide insights, such as the same MCP server running once in every agent.
+
+## Actions
+
+| Action | What it does |
+|---|---|
+| Stop agent | Sends SIGTERM to the agent **and its whole subtree**, so MCP servers and browsers don't keep running as orphans |
+| Force kill | Same, but with SIGKILL |
+| Kill component | Stops one child subtree, such as a single MCP server and its browser, while the agent keeps running |
+| Jump | Focuses the agent's block in Rex |
+| Close Rex block | Closes the terminal block and everything running in it |
+| Show terminal | Shows the last lines of the block's screen (`rex capture`) |
+
+Safety measures:
+- Every action asks for confirmation first.
+- The server only signals PIDs that are currently inside a tracked agent tree, and it checks the process start time so a reused PID can't be hit.
+- Any request that changes something needs an `x-rex-agents: 1` header, which stops other websites from triggering actions through your browser.
+- The server listens on localhost only.
+
+Deep link to an agent's analysis: `http://127.0.0.1:7777/#agent=<pid>:<starttime>`.
+
+## Auto-close idle agents and History
+
+Agents that have been idle for longer than the threshold (default **4 h**) are closed automatically, and each one is saved to the **History** tab. History shows the chat title, the folder, where it ran in Rex, and how much memory closing it freed. Click **▶ Resume** to reopen the same conversation in a new window in the same Rex session (`claude --resume <id>` / `opencode -s <id>`).
+
+- **Idle** means the agent reports itself idle: Claude Code through `~/.claude/sessions/<pid>.json`, opencode through its `session_v2` table and Rex's program status. The threshold counts from its last state change.
+- **Never closed:**
+  - agents that are working;
+  - agents with a running tool command, background shell or sub-agent;
+  - agents using a lot of CPU;
+  - agents pinned with **📌 Keep alive**;
+  - the agent this dashboard itself runs inside;
+  - any agent whose session can't be identified for certain, since it couldn't be resumed.
+- **Closing** saves the History entry first, then sends SIGTERM to the agent's whole process tree, then SIGKILL to anything still running after 5 s. If nothing else is left running in the agent's Rex block, the block is closed too.
+- **Settings** are in the bar at the top of the page: on/off, hours, dry run, and whether to close the Rex block. They're stored in `data/config.json`, and History is in `data/history.json`.
+- **Hibernate now** in an agent's Analyze panel does the same thing manually.
+
+The checks only run while the server is running. To keep it running after logout or a reboot, install the user service:
+
+```sh
+cp scripts/rex-agent-monitor.service ~/.config/systemd/user/
+systemctl --user enable --now rex-agent-monitor
+```
