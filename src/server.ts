@@ -156,6 +156,37 @@ Bun.serve({
       });
     }
 
+    // Compact list for the Rex command palette (see rex/agent-monitor.lua).
+    if (req.method === "GET" && path === "/api/brief") {
+      return json(
+        [...agents]
+          .sort((x, y) => y.pssKb - x.pssKb)
+          .map((a) => {
+            const s = hib.resolveSession(a);
+            const p = hib.plan(a);
+            const rexIdle = a.rex?.appState === "idle" || a.rex?.appState === "done";
+            const idle = s ? s.status === "idle" : rexIdle;
+            const since = s?.lastActiveAt ?? (a.rex?.appUpdatedAt ? Date.parse(a.rex.appUpdatedAt) : 0);
+            return {
+              key: a.key,
+              pid: a.pid,
+              app: a.appName,
+              title: s?.title || a.rex?.title || "",
+              cwd: a.cwd.replace(/^\/home\/[^/]+/, "~"),
+              memMb: Math.round(a.pssKb / 1024),
+              cpu: Math.round(a.cpuPct),
+              state: a.rex?.appState === "working" || (s && s.status === "busy") ? "working" : idle ? "idle" : "unknown",
+              idleMin: idle && since ? Math.floor((Date.now() - since) / 60_000) : null,
+              where: a.rex ? `${a.rex.sessionLabel} › W${a.rex.windowIndex}` : null,
+              sessionId: a.rex?.sessionId ?? null,
+              blockId: a.rex?.blockId ?? null,
+              resumable: !!s,
+              plan: { state: p.state, reason: p.reason },
+            };
+          }),
+      );
+    }
+
     if (req.method === "GET" && path === "/api/hibernate") {
       return json({ config: hib.config, history: hib.history, log: hib.log.slice(0, 50) });
     }

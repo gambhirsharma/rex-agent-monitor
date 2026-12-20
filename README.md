@@ -57,3 +57,28 @@ The checks only run while the server is running. To keep it running after logout
 cp scripts/rex-agent-monitor.service ~/.config/systemd/user/
 systemctl --user enable --now rex-agent-monitor
 ```
+
+## In the Rex app
+
+`rex/agent-monitor.lua` adds the monitor to the Rex command palette (search **Agents**):
+
+| Action | Key (with the `Ctrl-s` prefix) | What it does |
+|---|---|---|
+| Agents: Running Agents… | `m` | Lists every agent by memory, with idle time and where it runs. ⚠ marks agents idle for 30+ min that use 500+ MB. Pick one to jump to its pane, open it in the dashboard, or close it and save it to History. |
+| Agents: Analyze This Pane's Agent | `M` | Opens the dashboard on the agent in the focused pane (`#block=<id>`). |
+| Agents: Open Dashboard | — | Opens the dashboard. |
+
+Install:
+
+```sh
+ln -s ~/coding/rex-ai-ui/rex/agent-monitor.lua ~/.config/rex/agent-monitor.lua
+```
+
+```lua
+-- in ~/.config/rex/init.lua
+require("agent-monitor").setup({ open_url = "http://127.0.0.1:7777" })
+rex.bind("ctrl+s>m", "agents_list")
+rex.bind("ctrl+s>shift+m", "agents_this")
+```
+
+The list reads `GET /api/brief` from the server's machine, so the monitor has to be running there. `open_url` is opened by the Rex **app**, so when the app is on another device it has to be an address that device can reach (for example through `tailscale serve`).

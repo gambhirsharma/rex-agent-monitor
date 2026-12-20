@@ -36,7 +36,13 @@ async function poll() {
       S.hib = hib;
       render();
       renderHib();
-      const m = !S.sel && !poll.didHash && location.hash.match(/^#agent=(\d+:\d+)$/);
+      // Deep links: #agent=<pid>:<starttime>, or #block=<rex block id> (from the Rex palette).
+      let m = !S.sel && !poll.didHash && location.hash.match(/^#agent=(\d+:\d+)$/);
+      const b = !S.sel && !poll.didHash && location.hash.match(/^#block=(.+)$/);
+      if (b) {
+        const a = S.snap.agents.find((x) => x.rex?.blockId === decodeURIComponent(b[1]));
+        if (a) m = [null, a.key];
+      }
       poll.didHash = true;
       if (m && S.snap.agents.some((a) => a.key === m[1])) openDrawer(m[1]);
       else if (S.sel) await loadDetail();
@@ -679,3 +685,10 @@ document.addEventListener("keydown", (e) => {
 });
 
 poll();
+// A link from Rex may reuse an open tab with a new hash: follow it.
+addEventListener("hashchange", () => {
+  if (/^#(agent|block)=/.test(location.hash)) {
+    S.sel = null;
+    poll.didHash = false;
+  }
+});
