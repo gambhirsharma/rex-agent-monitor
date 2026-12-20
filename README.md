@@ -2,18 +2,21 @@
 
 A local dashboard listing every AI coding agent on this machine (Claude Code, opencode, Codex, Gemini CLI, Aider, Goose, Amp, Crush, Qwen, Copilot, Cursor Agent, plus Ollama/llama.cpp runtimes). It shows each agent's memory and CPU, explains where that memory comes from, and lets you stop the agents you don't need.
 
+It's a single Rust binary with the web UI built in (about 9 MB of memory while running).
+
 ```sh
-bun install      # dev types only; there are no runtime dependencies
-bun start        # then open http://127.0.0.1:7777
+cargo build --release
+./target/release/rex-agent-monitor   # then open http://127.0.0.1:7777
+cargo test                           # unit tests
 ```
 
-Settings come from environment variables: `PORT` (default 7777), `HOST` (default 127.0.0.1), `REX_BIN`, and `REX_SERVER` (the Rex host label to query instead of the local server).
+Settings come from environment variables: `PORT` (default 7777), `HOST` (default 127.0.0.1), `REX_BIN`, `REX_SERVER` (the Rex host label to query instead of the local server), `REX_AGENTS_DATA` (where config and History are kept; default `data/` in this folder), and `REX_AGENTS_PUBLIC` (serve the UI from this folder instead of the built-in copy, handy while editing `public/`).
 
 ## How it works
 
 - **Processes**: `/proc` is scanned every 2s. An agent is the outermost process that matches a known agent signature. Its whole process tree is counted as part of it: MCP servers, headless browsers, language servers and running tool commands.
 - **Memory** is **PSS** (proportional set size) from `smaps_rollup`, so pages shared between processes (Chrome especially) are counted only once. RSS is shown as well for comparison.
-- **Rex**: `rex api call` maps each agent to its session, window and block, and reads the `program_status` that agents report to Rex: working, idle or done, the current task, and how long since the last update.
+- **Rex**: `rex api call` maps each agent to its session, window and block, and reads the `program_status` that agents report to Rex: working, idle or done, the current task, and how long since the last update. Each call starts a `rex` process (about 30 ms of CPU), so blocks are polled in tiers: blocks with an agent or a reported status every 4 s, other blocks about every 30 s, and each block's shell process once a minute or when it exits.
 - **Analysis** produces hints for each agent: which child processes dominate, headless browsers, a large agent heap (a long conversation), memory growth per minute, swap use, and agents that have been idle for a long time while holding memory. It also gives machine-wide insights, such as the same MCP server running once in every agent.
 
 ## Actions

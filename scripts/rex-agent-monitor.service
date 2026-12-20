@@ -1,12 +1,12 @@
 # systemd user service: keeps the monitor (and auto-close) running in the background.
-# Install:  cp scripts/rex-agent-monitor.service ~/.config/systemd/user/ && systemctl --user enable --now rex-agent-monitor
+# Install:  cargo build --release && cp scripts/rex-agent-monitor.service ~/.config/systemd/user/ && systemctl --user enable --now rex-agent-monitor
 [Unit]
 Description=Rex Agent Monitor (AI agent dashboard + auto-close)
 After=default.target
 
 [Service]
 WorkingDirectory=%h/coding/rex-ai-ui
-ExecStart=/usr/bin/bun src/server.ts
+ExecStart=%h/coding/rex-ai-ui/target/release/rex-agent-monitor
 Restart=on-failure
 RestartSec=5
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
