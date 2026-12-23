@@ -10,7 +10,8 @@
 --   agents_dashboard  open the dashboard
 --
 -- `api_url` is where this Lua reaches the monitor (Lua runs on the Rex server's machine).
--- `open_url` is what the Rex *app* opens, so it must be reachable from that device's browser.
+-- `open_url` is what the Rex *app* opens. A localhost address works from any device: `rex open`
+-- forwards the port over the Rex connection first. Any other address must be reachable from there.
 
 local M = {}
 
@@ -42,8 +43,27 @@ local function post(path, body)
   return res
 end
 
-local function open(hash)
-  rex.client.queue("client.url.open", { url = cfg.open_url .. "/" .. (hash or "") })
+local function open(ctx, hash)
+  local url = cfg.open_url .. "/" .. (hash or "")
+  local host = url:match("^https?://([^/:]+)")
+  if host ~= "localhost" and host ~= "127.0.0.1" then
+    rex.client.queue("client.url.open", { url = url })
+    return
+  end
+  local argv = { "rex", "open" }
+  if ctx.client_id then
+    argv[#argv + 1] = "--client"
+    argv[#argv + 1] = ctx.client_id
+  end
+  argv[#argv + 1] = url
+  local r, err = rex.exec(argv, { timeout = 15 })
+  if r == nil then error(err, 0) end
+  if not r.ok then
+    if r.stderr:find("not accepting actions", 1, true) then
+      error("Turn on Remote Control in the Rex app (Settings > General > Client Info) to open the dashboard from here.", 0)
+    end
+    error("Couldn't open the dashboard: " .. (r.stderr ~= "" and r.stderr:gsub("^Error: ", "") or "rex open failed"), 0)
+  end
 end
 
 local function idle_text(a)
@@ -62,7 +82,7 @@ local function label(a)
   return a.app .. " · " .. name
 end
 
-local function pick_action(a)
+local function pick_action(ctx, a)
   local items = {}
   if a.blockId then
     items[#items + 1] = { id = "jump", title = "Jump to it", subtitle = a.where, icon = "terminal" }
@@ -84,7 +104,7 @@ local function pick_action(a)
     if err ~= nil then error(err, 0) end
     rex.client.queue("session.select", { session_id = a.sessionId })
   elseif choice == "open" then
-    open("#agent=" .. a.key)
+    open(ctx, "#agent=" .. a.key)
   elseif choice == "hibernate" then
     local sure = rex.ui.pick{
       title = ("Close %s (pid %d)?"):format(label(a), a.pid),
@@ -135,7 +155,7 @@ function M.setup(opts)
       }
       if key == nil then return end
       for _, a in ipairs(agents) do
-        if a.key == key then return pick_action(a) end
+        if a.key == key then return pick_action(ctx, a) end
       end
       error("That agent has exited.", 0)
     end,
@@ -149,7 +169,7 @@ function M.setup(opts)
     keywords = "agent monitor dashboard memory",
     run = function(ctx, args)
       if ctx.block_id == nil then error("No focused pane.", 0) end
-      open("#block=" .. ctx.block_id)
+      open(ctx, "#block=" .. ctx.block_id)
     end,
   }
 
@@ -158,7 +178,7 @@ function M.setup(opts)
     title = "Agents: Open Dashboard",
     category = "Agents",
     keywords = "agent monitor dashboard memory history",
-    run = function() open("") end,
+    run = function(ctx) open(ctx, "") end,
   }
 end
 

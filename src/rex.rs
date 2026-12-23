@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -117,7 +117,34 @@ pub fn api(method: &str, args: Option<&Value>, session: Option<&str>) -> Result<
     serde_json::from_str(&out).map_err(|e| format!("bad JSON from rex: {e}"))
 }
 
+/// Each `rex` process needs tens of MB while it runs, and the first poll has ~3 calls per block.
+/// Starting them all at once peaked at about 1 GB, so polling runs at most this many together.
+const MAX_POLLS: usize = 4;
+
+static POLLS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+struct PollSlot;
+
+impl PollSlot {
+    fn acquire() -> Self {
+        let mut n = POLLS.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= MAX_POLLS {
+            n = POLLS.1.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        PollSlot
+    }
+}
+
+impl Drop for PollSlot {
+    fn drop(&mut self) {
+        *POLLS.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        POLLS.1.notify_one();
+    }
+}
+
 fn block_method(session_id: &str, block_id: &str, method: &str) -> Option<Value> {
+    let _slot = PollSlot::acquire();
     api("block.method", Some(&serde_json::json!({ "block_id": block_id, "method": method })), Some(session_id)).ok()
 }
 

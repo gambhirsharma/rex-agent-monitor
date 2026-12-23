@@ -84,4 +84,6 @@ rex.bind("ctrl+s>m", "agents_list")
 rex.bind("ctrl+s>shift+m", "agents_this")
 ```
 
-The list reads `GET /api/brief` from the server's machine, so the monitor has to be running there. `open_url` is opened by the Rex **app**, so when the app is on another device it has to be an address that device can reach (for example through `tailscale serve`).
+The list reads `GET /api/brief` from the server's machine, so the monitor has to be running there, and it's shown inside Rex.
+
+Opening the dashboard with a localhost `open_url` runs `rex open`, which forwards the port over the Rex connection, so it also works when the Rex app is on another device. For this, turn on **Remote Control** in the app (Settings > General > Client Info). It lets programs on the Rex server perform actions in the app. Any other `open_url` is opened as is, so that device must be able to reach it.

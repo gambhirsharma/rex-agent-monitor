@@ -80,6 +80,10 @@ fn match_sig(p: &Proc) -> Option<&'static Sig> {
     if p.uid != my_uid() {
         return None;
     }
+    // `claude --chrome-native-host` is the browser extension's helper, not a session.
+    if p.argv.iter().any(|a| a == "--chrome-native-host") {
+        return None;
+    }
     let mut names: HashSet<String> = HashSet::new();
     if !p.exe.is_empty() {
         let b = basename(&p.exe);
@@ -766,8 +770,9 @@ pub fn global_insights(agents: &[Agent], sys: &SystemMem) -> Vec<Hint> {
         out.push(hint(
             "info",
             format!(
-                "{} agents use {} together, {}% of RAM.",
+                "{} {} {} together, {}% of RAM.",
                 agents.len(),
+                if agents.len() == 1 { "agent uses" } else { "agents use" },
                 fmt_kb(agent_total as f64),
                 pct(agent_total as f64 / total)
             ),
