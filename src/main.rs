@@ -264,7 +264,7 @@ fn handle(req: &mut Request) -> Resp {
                 let cfg = hib::config();
                 let now = now_ms();
                 let home = regex::Regex::new(r"^/home/[^/]+").unwrap();
-                let mut list: Vec<&Agent> = s.agents.iter().collect();
+                let mut list: Vec<&Agent> = s.agents.iter().filter(|a| a.kind != "service").collect();
                 list.sort_by(|x, y| y.pss_kb.cmp(&x.pss_kb));
                 let out: Vec<Value> = list
                     .into_iter()
@@ -304,7 +304,7 @@ fn handle(req: &mut Request) -> Resp {
                             "cpu": a.cpu_pct.round(),
                             "state": state,
                             "idleMin": if idle && since != 0.0 && !since.is_nan() { json!(((now - since) / 60_000.0).floor()) } else { Value::Null },
-                            "where": a.rex.as_ref().map(|r| format!("{} › W{}", r.block.session_label, r.block.window_index)),
+                            "where": a.host.clone().or_else(|| a.rex.as_ref().map(|r| format!("{} › W{}", r.block.session_label, r.block.window_index))),
                             "sessionId": a.rex.as_ref().map(|r| r.block.session_id.clone()),
                             "blockId": a.rex.as_ref().map(|r| r.block.block_id.clone()),
                             "resumable": sess.is_some(),

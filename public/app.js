@@ -23,7 +23,8 @@ const dur = (ms) => {
   return `${Math.floor(s / 86400)}d ${Math.round((s % 86400) / 3600)}h`;
 };
 const idleMs = (a) => (a.rex?.appState && a.rex.appState !== "working" && a.rex.appUpdatedAt ? Date.now() - Date.parse(a.rex.appUpdatedAt) : 0);
-const where = (a) => (a.rex ? `${a.rex.sessionLabel} › W${a.rex.windowIndex}` : "outside Rex");
+const isService = (a) => a.kind === "service";
+const where = (a) => a.host || (a.rex ? `${a.rex.sessionLabel} › W${a.rex.windowIndex}` : isService(a) ? "background service" : "outside Rex");
 const shortPath = (p) => (p || "").replace(/^\/home\/[^/]+/, "~");
 
 // ---------------------------------------------------------------- data
@@ -74,10 +75,11 @@ function render() {
 
   const sys = d.system;
   const used = sys.totalKb - sys.availKb;
-  const agentKb = d.agents.reduce((s, a) => s + a.pssKb, 0);
-  const agentCpu = d.agents.reduce((s, a) => s + a.cpuPct, 0);
+  const agents = d.agents.filter((a) => !isService(a)); // services are listed, but aren't agents
+  const agentKb = agents.reduce((s, a) => s + a.pssKb, 0);
+  const agentCpu = agents.reduce((s, a) => s + a.cpuPct, 0);
   const swapUsed = sys.swapTotalKb - sys.swapFreeKb;
-  const working = d.agents.filter((a) => a.rex?.appState === "working").length;
+  const working = agents.filter((a) => a.rex?.appState === "working").length;
   const ramTone = sys.availKb / sys.totalKb < 0.1 ? "critical" : sys.availKb / sys.totalKb < 0.2 ? "warning" : null;
 
   $("#tiles").innerHTML = `
@@ -97,8 +99,8 @@ function render() {
     </div>
     <div class="tile">
       <div class="label">Agents running</div>
-      <div class="value">${d.agents.length}</div>
-      <div class="sub">${working} working · ${d.agents.length - working} idle or not reporting</div>
+      <div class="value">${agents.length}</div>
+      <div class="sub">${working} working · ${agents.length - working} idle or not reporting</div>
     </div>
     <div class="tile">
       <div class="label">Agents' CPU</div>
@@ -134,7 +136,7 @@ function filtered() {
     if (S.appFilter.size && !S.appFilter.has(a.app)) return false;
     if ($("#idleOnly").checked && idleMs(a) < 30 * 60_000) return false;
     if (!q) return true;
-    const hay = [a.appName, a.cwd, a.cmd, a.pid, a.rex?.sessionLabel, a.rex?.title, a.rex?.appMsg, ...a.components.map((c) => c.label)].join(" ").toLowerCase();
+    const hay = [a.appName, a.host, a.cwd, a.cmd, a.pid, a.rex?.sessionLabel, a.rex?.title, a.rex?.appMsg, ...a.components.map((c) => c.label)].join(" ").toLowerCase();
     return hay.includes(q);
   });
   const by = $("#sortBy").value;
@@ -159,6 +161,7 @@ function sparkline(hist, w = 110, h = 26) {
 }
 
 function stateBadge(a) {
+  if (isService(a)) return `<span class="badge"><span class="ic">◌</span>service</span>`;
   const st = a.rex?.appState;
   if (!st) return `<span class="badge"><span class="ic">◌</span>${a.rex ? "no status" : "unknown"}</span>`;
   const idle = idleMs(a);
@@ -168,7 +171,7 @@ function stateBadge(a) {
 
 function planLine(a) {
   const p = a.plan;
-  if (!p) return "";
+  if (!p || isService(a)) return "";
   const dry = S.hib?.config.dryRun ? " (dry run)" : "";
   if (p.state === "waiting") {
     const left = p.closesAt - Date.now();
@@ -417,6 +420,7 @@ async function stopAgent(a, signal = "TERM") {
     `<p><b>${esc(a.appName)}</b> (pid ${a.pid}) in ${esc(where(a))}<br><span class="muted">${esc(shortPath(a.cwd))}</span></p>
      <p>This sends ${signal === "KILL" ? "<b>SIGKILL</b>, which ends it immediately with no chance to save," : "<b>SIGTERM</b>, which asks it to exit,"} to the agent and all <b>${a.procCount - 1}</b> of its child processes (MCP servers, browsers, running tools). That frees about <b>${fmtKb(a.pssKb)}</b>.</p>
      ${a.rex?.appState === "working" ? `<p class="flag critical">⛔ This agent is working right now.</p>` : ""}
+     ${isService(a) ? `<p class="flag serious">▲ This also stops every agent ${esc(a.appName)} is running. If it runs as a systemd service, it may start again by itself.</p>` : ""}
      ${a.rex ? `<p class="muted">The Rex block stays open and returns to its shell.</p>` : ""}`,
     signal === "KILL" ? "Force kill" : "Stop agent",
   );
@@ -504,7 +508,7 @@ function renderHib() {
   const waiting = agents.filter((a) => a.plan?.state === "waiting").sort((x, y) => x.plan.closesAt - y.plan.closesAt);
   const due = agents.filter((a) => a.plan?.state === "eligible");
   const live = h.history.filter((e) => e.status === "hibernated").length;
-  $("#liveCount").textContent = agents.length;
+  $("#liveCount").textContent = agents.filter((a) => !isService(a)).length;
   $("#histCount").textContent = live || "";
 
   // Don't clobber the hours input while someone is typing in it.

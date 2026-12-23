@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 pub struct Sig {
     pub id: &'static str,
     pub name: &'static str,
-    pub kind: &'static str, // "agent" | "runtime"
+    pub kind: &'static str, // "agent" | "runtime" | "service"
     names: &'static [&'static str], // exact basenames (exe / argv0 / script)
     cmd: Option<Regex>,             // substring match on the full command line
     exe: Option<Regex>,
@@ -21,6 +21,9 @@ pub struct Sig {
 fn sig(id: &'static str, name: &'static str, kind: &'static str, names: &'static [&'static str], exe: Option<&str>, cmd: Option<&str>) -> Sig {
     Sig { id, name, kind, names, exe: exe.map(|r| Regex::new(r).unwrap()), cmd: cmd.map(|r| Regex::new(r).unwrap()) }
 }
+
+/// T3 Code launches and manages agents itself; they're listed separately and labelled with it.
+const T3: &str = "t3-code";
 
 static SIGS: LazyLock<Vec<Sig>> = LazyLock::new(|| {
     vec![
@@ -40,6 +43,8 @@ static SIGS: LazyLock<Vec<Sig>> = LazyLock::new(|| {
         sig("ollama", "Ollama", "runtime", &["ollama"], None, None),
         sig("llama-server", "llama.cpp server", "runtime", &["llama-server"], None, None),
         sig("lmstudio", "LM Studio", "runtime", &["lms", "lm-studio"], None, None),
+        // Last, so an agent T3 Code launches is matched as itself first.
+        sig(T3, "T3 Code", "service", &["t3"], Some(r"/\.t3/runtime/|/t3code-bin/"), None),
     ]
 });
 
@@ -198,7 +203,8 @@ pub struct Agent {
     pub self_: SelfStats,
     pub components: Vec<Component>,
     pub rex: Option<AgentRex>,
-    pub parent_desc: String, // for non-Rex agents: what launched it
+    pub host: Option<String>, // app that launched and manages this agent, e.g. "T3 Code"
+    pub parent_desc: String,  // for non-Rex agents: what launched it
     pub hints: Vec<Hint>,
     pub history: Vec<HistPoint>,
     pub growth_kb_per_min: Option<f64>,
@@ -219,6 +225,16 @@ pub struct Builder {
 struct Cand {
     sig: Option<&'static Sig>,
     app: String,
+}
+
+impl Cand {
+    fn is_service(&self) -> bool {
+        self.sig.is_some_and(|s| s.kind == "service")
+    }
+}
+
+fn is_t3_cgroup(cgroup: &str) -> bool {
+    cgroup.lines().any(|l| l.split('/').any(|part| part == "t3code.service"))
 }
 
 fn children_map(procs: &ProcTable) -> HashMap<i32, Vec<i32>> {
@@ -266,13 +282,20 @@ impl Builder {
             }
         }
 
+        // Agents under a service (T3 Code) get their own row, so the service's tree leaves them out.
+        let mut service_children = children.clone();
+        for kids in service_children.values_mut() {
+            kids.retain(|k| cand.get(k).is_none_or(|c| c.is_service()));
+        }
+
         // Keep only outermost candidates; nested ones (e.g. `opencode serve` under `opencode`) roll up.
         let is_nested = |pid: i32| {
+            let service = cand[&pid].is_service();
             let mut cur = procs.get(&pid).map(|p| p.ppid);
             for _ in 0..64 {
                 match cur {
                     Some(c) if c > 1 => {
-                        if cand.contains_key(&c) {
+                        if cand.get(&c).is_some_and(|x| service || !x.is_service()) {
                             return true;
                         }
                         cur = procs.get(&c).map(|p| p.ppid);
@@ -306,6 +329,28 @@ impl Builder {
             None
         };
 
+        // T3 Code if it's an ancestor (nearer than any Rex shell). Agents that were detached
+        // from T3's process tree are still in its systemd unit.
+        let find_host = |pid: i32| -> Option<String> {
+            let mut cur = procs.get(&pid).map(|p| p.ppid);
+            for _ in 0..64 {
+                match cur {
+                    Some(c) if c > 1 => {
+                        if by_shell.contains_key(&c) {
+                            return None;
+                        }
+                        if cand.get(&c).is_some_and(|x| x.app == T3) {
+                            return Some(app_name(T3));
+                        }
+                        cur = procs.get(&c).map(|p| p.ppid);
+                    }
+                    _ => break,
+                }
+            }
+            let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+            is_t3_cgroup(&cgroup).then(|| app_name(T3))
+        };
+
         let mut agents = vec![];
         let now = now_ms();
         let mut seen: HashSet<String> = HashSet::new();
@@ -320,7 +365,8 @@ impl Builder {
             seen.insert(key.clone());
 
             // Walk the tree, collecting per-process detail.
-            let tree_pids = subtree(&children, pid);
+            let children = if c.is_service() { &service_children } else { &children };
+            let tree_pids = subtree(children, pid);
             let mut mem: HashMap<i32, MemDetail> = HashMap::with_capacity(tree_pids.len());
             for &t in &tree_pids {
                 mem.insert(t, self.mem.get(&procs[&t], t == pid));
@@ -377,7 +423,7 @@ impl Builder {
                     });
                 }
             }
-            add_components(pid, 0, c, procs, &children, &cand, &mem, &mut components);
+            add_components(pid, 0, c, procs, children, &cand, &mem, &mut components);
             components.sort_by(|a, b| b.pss_kb.cmp(&a.pss_kb));
 
             let self_mem = mem[&pid];
@@ -440,6 +486,7 @@ impl Builder {
                 },
                 components,
                 rex,
+                host: if c.is_service() { None } else { find_host(pid) },
                 parent_desc: parent.map(|p| format!("{} (pid {})", p.comm, p.pid)).unwrap_or_default(),
                 hints: vec![],
                 growth_kb_per_min: growth(&hist),
@@ -736,7 +783,9 @@ fn analyze(a: &Agent) -> Vec<Hint> {
         ));
     }
 
-    if a.rex.is_none() && a.kind == "agent" {
+    if let Some(host) = &a.host {
+        h.push(hint("info", format!("Started and managed by {host}, so it's never auto-closed.")));
+    } else if a.rex.is_none() && a.kind == "agent" {
         h.push(hint(
             "info",
             format!("Not running in a Rex block. It was started by {}.", if a.parent_desc.is_empty() { "an unknown parent" } else { &a.parent_desc }),
@@ -745,7 +794,8 @@ fn analyze(a: &Agent) -> Vec<Hint> {
     h
 }
 
-pub fn global_insights(agents: &[Agent], sys: &SystemMem) -> Vec<Hint> {
+pub fn global_insights(all: &[Agent], sys: &SystemMem) -> Vec<Hint> {
+    let agents: Vec<&Agent> = all.iter().filter(|a| a.kind != "service").collect();
     let mut out = vec![];
     let total = sys.total_kb.max(1) as f64;
     let avail_pct = sys.avail_kb as f64 / total;
@@ -781,7 +831,7 @@ pub fn global_insights(agents: &[Agent], sys: &SystemMem) -> Vec<Hint> {
 
     // Duplicate MCP servers across agents (kept in first-seen order before sorting, like a JS Map).
     let mut groups: Vec<(String, usize, i64, bool)> = vec![];
-    for a in agents {
+    for a in &agents {
         for c in &a.components {
             if c.category == "mcp" || c.category == "lsp" {
                 match groups.iter_mut().find(|g| g.0 == c.label) {
@@ -812,6 +862,7 @@ pub fn global_insights(agents: &[Agent], sys: &SystemMem) -> Vec<Hint> {
     let now = now_ms();
     let idle: Vec<&Agent> = agents
         .iter()
+        .copied()
         .filter(|a| {
             let Some(r) = &a.rex else { return false };
             let st = r.block.app_state.as_deref().unwrap_or("");
@@ -862,6 +913,49 @@ mod tests {
         let deleted = proc(13, 1, "opencode", &["x"], "/tmp/opencode (deleted)");
         assert_eq!(match_sig(&deleted).unwrap().id, "opencode");
         assert!(match_sig(&proc(14, 1, "vim", &["vim"], "/usr/bin/vim")).is_none());
+    }
+
+    #[test]
+    fn t3_agents_get_their_own_row() {
+        // PIDs above the kernel's maximum, so nothing real is read from /proc.
+        const B: i32 = 1_000_000_000;
+        let t3 = "/home/u/.t3/runtime/versions/0.1.15/t3";
+        let table: ProcTable = [
+            proc(B, 1, "t3", &[t3, "__service-launcher"], t3),
+            proc(B + 1, B, "t3", &[t3, "serve"], t3),
+            proc(B + 2, B + 1, "codex", &["codex", "app-server"], "/usr/bin/codex"),
+            proc(B + 3, B + 2, "node", &["node", "/x/foo-mcp.js"], "/usr/bin/node"),
+            proc(B + 4, B + 1, "cloudflared", &["cloudflared"], "/home/u/.t3/tools/cloudflared"),
+            proc(B + 5, 1, "claude", &["claude"], "/usr/bin/claude"),
+        ]
+        .into_iter()
+        .map(|p| (p.pid, p))
+        .collect();
+        let agents = Builder::default().build_agents(&table, &[]);
+        assert_eq!(agents.len(), 3);
+        let get = |app: &str| agents.iter().find(|a| a.app == app).unwrap();
+        let sorted = |a: &Agent| {
+            let mut v = a.tree_pids.clone();
+            v.sort();
+            v
+        };
+
+        let service = get(T3);
+        assert_eq!((service.pid, service.kind, service.host.as_deref()), (B, "service", None));
+        assert_eq!(sorted(service), [B, B + 1, B + 4]); // the agent isn't counted twice
+        assert!(service.components.iter().all(|c| c.category != "subagent"));
+
+        let codex = get("codex");
+        assert_eq!(codex.host.as_deref(), Some("T3 Code"));
+        assert_eq!(sorted(codex), [B + 2, B + 3]);
+        assert_eq!(get("claude-code").host, None);
+    }
+
+    #[test]
+    fn t3_cgroup() {
+        assert!(is_t3_cgroup("0::/user.slice/user@1000.service/app.slice/t3code.service\n"));
+        assert!(is_t3_cgroup("0::/user.slice/app.slice/t3code.service/child\n"));
+        assert!(!is_t3_cgroup("0::/user.slice/user@1000.service/app.slice/rex.service\n"));
     }
 
     #[test]

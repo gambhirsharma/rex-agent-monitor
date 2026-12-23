@@ -49,6 +49,7 @@ Agents that have been idle for longer than the threshold (default **4 h**) are c
   - agents using a lot of CPU;
   - agents pinned with **📌 Keep alive**;
   - the agent this dashboard itself runs inside;
+  - agents launched by T3 Code, which manages them itself (they're labelled **T3 Code**, and the T3 server has its own **service** row);
   - any agent whose session can't be identified for certain, since it couldn't be resumed.
 - **Closing** saves the History entry first, then sends SIGTERM to the agent's whole process tree, then SIGKILL to anything still running after 5 s. If nothing else is left running in the agent's Rex block, the block is closed too.
 - **Settings** are in the bar at the top of the page: on/off, hours, dry run, and whether to close the Rex block. They're stored in `data/config.json`, and History is in `data/history.json`.

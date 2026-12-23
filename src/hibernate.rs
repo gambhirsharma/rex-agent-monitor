@@ -345,6 +345,12 @@ pub fn plan_with(a: &Agent, s: Option<&SessionInfo>, cfg: &Config) -> Plan {
         session_id: s.map(|x| x.session_id.clone()),
         last_active_at: s.map(|x| x.last_active_at),
     };
+    if a.kind == "service" {
+        return mk("blocked", "Background service".into(), None);
+    }
+    if let Some(host) = &a.host {
+        return mk("blocked", format!("Managed by {host}"), None);
+    }
     let Some(s) = s else {
         return mk("blocked", "Can't find a session to resume it from, so it's left alone".into(), None);
     };
@@ -597,6 +603,7 @@ mod tests {
             self_: crate::agents::SelfStats { pss_kb: 0, anon_kb: 0, rss_kb: 0, cpu_pct: 0.0, swap_kb: 0 },
             components: vec![],
             rex: None,
+            host: None,
             parent_desc: String::new(),
             hints: vec![],
             history: vec![HistPoint { t: 0.0, mem: 0, cpu: 1.0 }],
@@ -621,6 +628,9 @@ mod tests {
         assert_eq!(plan_with(&a, Some(&session("idle", 0.0)), &kept).state, "kept");
         let off = Config { enabled: false, ..Config::default() };
         assert_eq!(plan_with(&a, Some(&session("idle", 0.0)), &off).state, "off");
+        let mut hosted = agent();
+        hosted.host = Some("T3 Code".into());
+        assert_eq!(plan_with(&hosted, Some(&session("idle", 0.0)), &cfg).state, "blocked");
         let mut hot = agent();
         hot.history = vec![HistPoint { t: 0.0, mem: 0, cpu: 50.0 }];
         assert_eq!(plan_with(&hot, Some(&session("idle", 0.0)), &cfg).state, "blocked");
