@@ -25,6 +25,7 @@
 
     <nav class="tabs">
       <button data-tab="live" class="on">Live agents <span id="liveCount" class="count"></span></button>
+      <button data-tab="tokens">Tokens <span id="tokCount" class="count"></span></button>
       <button data-tab="history">History <span id="histCount" class="count"></span></button>
     </nav>
 
@@ -62,6 +63,27 @@
       </table>
       <p id="empty" class="muted center" hidden>No agents match.</p>
     </section>
+    </section>
+
+    <section id="tab-tokens" hidden>
+      <section id="planLimits" class="tiles"></section>
+      <section class="panel">
+        <table class="agents">
+          <thead>
+            <tr>
+              <th>Agent</th>
+              <th>Model</th>
+              <th class="num">Input</th>
+              <th class="num">Output</th>
+              <th class="num">Cache</th>
+              <th class="num">Total</th>
+              <th class="num">Cost</th>
+            </tr>
+          </thead>
+          <tbody id="tokenRows"></tbody>
+        </table>
+        <p id="tokEmpty" class="muted center" hidden>No running agents to count.</p>
+      </section>
     </section>
 
     <section id="tab-history" hidden>

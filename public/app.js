@@ -10,10 +10,11 @@ const SELF_C = "#9dc8f7"; // agent process itself (light step)
 const KIDS_C = "#257de0"; // child processes (dark step)
 const LVL_IC = { info: "ℹ", warning: "⚠", serious: "▲", critical: "⛔" };
 
-const S = { snap: null, paused: false, sel: null, detail: null, appFilter: new Set(), peek: null, peekKey: null, hib: null, hibCfgJson: "", tab: "live" };
+const S = { snap: null, paused: false, sel: null, detail: null, appFilter: new Set(), peek: null, peekKey: null, hib: null, tokens: null, hibCfgJson: "", tab: "live" };
 
 // ---------------------------------------------------------------- format
 const fmtKb = (kb) => (kb >= 1048576 ? `${(kb / 1048576).toFixed(2)} GB` : kb >= 1024 ? `${Math.round(kb / 1024)} MB` : `${Math.round(kb)} KB`);
+const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : `${Math.round(n || 0)}`);
 const fmtPct = (p) => (p >= 10 ? Math.round(p) : p.toFixed(1)) + "%";
 const dur = (ms) => {
   const s = Math.max(0, ms / 1000);
@@ -32,11 +33,13 @@ async function poll() {
   if (!S.paused) {
     try {
       const r = await fetch("/api/snapshot");
-      const [snap, hib] = await Promise.all([r.json(), fetch("/api/hibernate").then((x) => x.json())]);
+      const [snap, hib, tokens] = await Promise.all([r.json(), fetch("/api/hibernate").then((x) => x.json()), fetch("/api/tokens").then((x) => x.json())]);
       S.snap = snap;
       S.hib = hib;
+      S.tokens = tokens;
       render();
       renderHib();
+      renderTokens();
       // Deep links: #agent=<pid>:<starttime>, or #block=<rex block id> (from the Rex palette).
       let m = !S.sel && !poll.didHash && location.hash.match(/^#agent=(\d+:\d+)$/);
       const b = !S.sel && !poll.didHash && location.hash.match(/^#block=(.+)$/);
@@ -575,6 +578,46 @@ function renderHistory() {
     : `<div>No activity yet.</div>`;
 }
 
+function renderTokens() {
+  const t = S.tokens;
+  if (!t) return;
+  $("#tokCount").textContent = (t.agents || []).length || "";
+  $("#planLimits").innerHTML = (t.plans || []).map((p) => {
+    const bars = (p.bars || []).map((b) => {
+      const tone = b.severity === "critical" || b.percent >= 90 ? "critical" : b.severity === "warning" || b.percent >= 75 ? "warning" : "";
+      const reset = b.resetsAt ? ` · resets ${new Date(b.resetsAt).toLocaleString()}` : "";
+      return `<div class="limit-card ${tone}" style="margin-top:10px">
+        <div class="label">${esc(b.label)} · ${Math.round(b.percent)}% used</div>
+        <div class="meter" title="${esc(b.label)}"><span style="width:${Math.min(100, Math.max(0, b.percent))}%"></span></div>
+        <div class="sub">${b.percent >= 100 ? "Limit reached" : `${Math.max(0, 100 - b.percent).toFixed(1)}% left`}${esc(reset)}</div>
+      </div>`;
+    }).join("");
+    const when = p.fetchedAt ? `Updated ${new Date(p.fetchedAt).toLocaleString()}` : "";
+    return `<div class="tile limit-card ${((p.bars || []).some((b) => b.percent >= 90) ? "critical" : "")}">
+      <div class="label">${esc(p.appName)} plan</div>
+      <div class="value">${esc(p.plan)}</div>
+      <div class="sub">${esc(p.detail || "")}${p.detail && when ? " · " : ""}${esc(when)}</div>
+      ${bars}
+      ${p.note ? `<div class="sub">${esc(p.note)}</div>` : ""}
+    </div>`;
+  }).join("");
+  const rows = t.agents || [];
+  $("#tokEmpty").hidden = rows.length > 0;
+  $("#tokenRows").innerHTML = rows.map((a) => {
+    const u = a.tokens;
+    if (!u) return `<tr><td><div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}</div><div class="agent-sub">${esc(a.title)}</div></td><td colspan="6" class="muted">${esc(a.note || "No token record")}</td></tr>`;
+    return `<tr>
+      <td><div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)} <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span></div><div class="agent-sub" title="${esc(a.title)}">${esc(a.title)}</div></td>
+      <td>${esc(u.model || "—")}</td>
+      <td class="num">${fmtTok(u.input)}</td>
+      <td class="num">${fmtTok(u.output)}</td>
+      <td class="num" title="read ${u.cacheRead} · write ${u.cacheWrite}">${fmtTok((u.cacheRead || 0) + (u.cacheWrite || 0))}</td>
+      <td class="num">${fmtTok(u.total)}</td>
+      <td class="num">${u.cost == null ? "—" : `$${Number(u.cost).toFixed(2)}`}</td>
+    </tr>`;
+  }).join("");
+}
+
 $("#historyList").addEventListener("click", async (ev) => {
   const btn = ev.target.closest("[data-h]");
   if (!btn) return;
@@ -622,12 +665,14 @@ document.querySelector(".tabs").addEventListener("click", (e) => {
   S.tab = b.dataset.tab;
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
   $("#tab-live").hidden = S.tab !== "live";
+  $("#tab-tokens").hidden = S.tab !== "tokens";
   $("#tab-history").hidden = S.tab !== "history";
-  history.replaceState(null, "", S.tab === "history" ? "#history" : location.pathname);
+  history.replaceState(null, "", S.tab === "live" ? location.pathname : `#${S.tab}`);
   if (S.tab === "history") renderHistory();
+  if (S.tab === "tokens") renderTokens();
 });
 ["#hSearch", "#hShowResumed"].forEach((x) => $(x).addEventListener("input", () => S.hib && renderHistory()));
-if (location.hash === "#history") setTimeout(() => document.querySelector('.tabs button[data-tab="history"]').click());
+if (location.hash === "#history" || location.hash === "#tokens") setTimeout(() => document.querySelector(`.tabs button[data-tab="${location.hash.slice(1)}"]`).click());
 
 // ---------------------------------------------------------------- tooltip
 function showTip(e, html) {

@@ -3,6 +3,7 @@ mod agents;
 mod hibernate;
 mod procs;
 mod rex;
+mod tokens;
 mod util;
 
 use agents::{global_insights, Agent, Builder};
@@ -315,6 +316,7 @@ fn handle(req: &mut Request) -> Resp {
                 return ok(out);
             }
             "/api/hibernate" => return ok(hib::view()),
+            "/api/tokens" => return ok(tokens::report(&snap().agents)),
             "/api/capture" => {
                 let key = query_param(query, "key").unwrap_or_default();
                 let Some(a) = find_agent(&key) else { return err(404, "agent is not in a Rex block") };

@@ -177,3 +177,11 @@ pre.peek { background: #0f0f0f; border: 1px solid var(--border); border-radius: 
 .log { margin-top: 18px; color: var(--text-secondary); font-size: 12.5px; }
 .log div div { padding: 3px 0; border-bottom: 1px solid var(--grid); }
 .count:empty { display: none; }
+
+/* tokens */
+.limit-card .value { font-size: 22px; }
+.limit-card .meter { margin-top: 10px; }
+.limit-card .meter > span { background: var(--accent); }
+.limit-card.warning .meter > span { background: var(--warning); }
+.limit-card.critical .meter > span { background: var(--critical); }
+.limit-card .sub { margin-top: 6px; line-height: 1.4; }
