@@ -1,6 +1,6 @@
 # Rex Agent Monitor
 
-A local dashboard listing every AI coding agent on this machine (Claude Code, opencode, Codex, Gemini CLI, Aider, Goose, Amp, Crush, Qwen, Copilot, Cursor Agent, plus Ollama/llama.cpp runtimes). It shows each agent's memory and CPU, explains where that memory comes from, and lets you stop the agents you don't need.
+A local dashboard for every AI coding agent on this machine (Claude Code, opencode, Codex, Gemini CLI, Aider, Goose, Amp, Crush, Qwen, Copilot, Cursor Agent, plus Ollama/llama.cpp runtimes). Charts show RAM, memory and CPU by agent, plan limits, token use, and memory freed by auto-close. Each agent's memory and CPU are broken down, and you can stop the agents you don't need.
 
 It's a single Rust binary with the web UI built in (about 9 MB of memory while running).
 

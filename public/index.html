@@ -10,7 +10,10 @@
   <header class="top">
     <div class="brand">
       <span class="logo">◆</span>
-      <h1>Agent Monitor</h1>
+      <div>
+        <h1>Agent Monitor</h1>
+        <p class="brand-sub">Memory, limits, and idle agents on this machine</p>
+      </div>
       <span id="rexChip" class="chip">Rex …</span>
     </div>
     <div class="top-right">
@@ -20,53 +23,39 @@
   </header>
 
   <main>
-    <section id="tiles" class="tiles"></section>
+    <section id="tiles" class="overview"></section>
     <section id="hibBar" class="hibbar"></section>
 
     <nav class="tabs">
-      <button data-tab="live" class="on">Live agents <span id="liveCount" class="count"></span></button>
+      <button data-tab="live" class="on">Live <span id="liveCount" class="count"></span></button>
       <button data-tab="tokens">Tokens <span id="tokCount" class="count"></span></button>
       <button data-tab="history">History <span id="histCount" class="count"></span></button>
     </nav>
 
     <section id="tab-live">
-    <section id="insights" class="insights"></section>
-
-    <section class="panel">
-      <div class="toolbar">
-        <input id="search" type="search" placeholder="Filter by name, folder, session, pid…" />
-        <div id="appFilters" class="seg"></div>
-        <label class="check"><input id="idleOnly" type="checkbox" /> Idle only</label>
-        <select id="sortBy">
-          <option value="mem">Sort: memory</option>
-          <option value="cpu">Sort: CPU</option>
-          <option value="idle">Sort: idle longest</option>
-          <option value="age">Sort: oldest</option>
-          <option value="loc">Sort: Rex location</option>
-        </select>
-      </div>
-      <table class="agents">
-        <thead>
-          <tr>
-            <th>Agent</th>
-            <th>Where</th>
-            <th>State</th>
-            <th class="num">Memory</th>
-            <th>Last 3 min</th>
-            <th class="num">CPU</th>
-            <th class="num">Procs</th>
-            <th class="num">Uptime</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <p id="empty" class="muted center" hidden>No agents match.</p>
-    </section>
+      <section id="insights" class="insights"></section>
+      <section id="liveCharts" class="charts"></section>
+      <section class="panel">
+        <div class="toolbar">
+          <input id="search" type="search" placeholder="Filter by name, folder, session, pid…" />
+          <div id="appFilters" class="seg"></div>
+          <label class="check"><input id="idleOnly" type="checkbox" /> Idle only</label>
+          <select id="sortBy">
+            <option value="mem">Sort: memory</option>
+            <option value="cpu">Sort: CPU</option>
+            <option value="idle">Sort: idle longest</option>
+            <option value="age">Sort: oldest</option>
+            <option value="loc">Sort: Rex location</option>
+          </select>
+        </div>
+        <div id="rows" class="agent-list"></div>
+        <p id="empty" class="muted center" hidden>No agents match.</p>
+      </section>
     </section>
 
     <section id="tab-tokens" hidden>
-      <section id="planLimits" class="tiles"></section>
+      <section id="planLimits" class="plan-grid"></section>
+      <section id="tokenCharts" class="charts"></section>
       <section class="panel">
         <table class="agents">
           <thead>
@@ -87,6 +76,7 @@
     </section>
 
     <section id="tab-history" hidden>
+      <section id="historyCharts" class="charts"></section>
       <div class="toolbar panel" style="margin-bottom:12px">
         <input id="hSearch" type="search" placeholder="Search history by title or folder…" />
         <label class="check"><input id="hShowResumed" type="checkbox" checked /> Show reopened</label>

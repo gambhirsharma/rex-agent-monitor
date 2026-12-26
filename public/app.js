@@ -4,10 +4,10 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const H = { "content-type": "application/json", "x-rex-agents": "1" };
 
 // Fixed app -> categorical slot (color follows the app, never its rank).
-const APP_SLOT = { "claude-code": 1, opencode: 2, codex: 3, gemini: 4, aider: 5, "cursor-agent": 6, goose: 7, amp: 8 };
+const APP_SLOT = { "claude-code": 1, opencode: 2, codex: 3, grok: 4, gemini: 5, aider: 6, "t3-code": 7, "cursor-agent": 8, goose: 6, amp: 8 };
 const appColor = (app) => `var(--s${APP_SLOT[app] ?? 8})`;
-const SELF_C = "#9dc8f7"; // agent process itself (light step)
-const KIDS_C = "#257de0"; // child processes (dark step)
+const SELF_C = "#d7ecff"; // agent process itself (light step)
+const KIDS_C = "#3d8adf"; // child processes (dark step)
 const LVL_IC = { info: "ℹ", warning: "⚠", serious: "▲", critical: "⛔" };
 
 const S = { snap: null, paused: false, sel: null, detail: null, appFilter: new Set(), peek: null, peekKey: null, hib: null, tokens: null, hibCfgJson: "", tab: "live" };
@@ -68,6 +68,77 @@ async function loadDetail() {
   renderDrawer();
 }
 
+// ---------------------------------------------------------------- charts
+function donut(segs, center, sub) {
+  const total = segs.reduce((s, x) => s + x.value, 0) || 1;
+  const r = 46, c = 2 * Math.PI * r;
+  let offset = 0;
+  const rings = segs.map((seg) => {
+    const len = (seg.value / total) * c;
+    const el = `<circle cx="74" cy="74" r="${r}" fill="none" stroke="${seg.color}" stroke-width="16" stroke-dasharray="${len.toFixed(2)} ${(c - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 74 74)"></circle>`;
+    offset += len;
+    return el;
+  }).join("");
+  return `<svg viewBox="0 0 148 148" role="img" aria-label="${esc(center)}">
+    <circle cx="74" cy="74" r="${r}" fill="none" stroke="var(--surface-3)" stroke-width="16"></circle>
+    ${rings}
+    <text x="74" y="72" text-anchor="middle" fill="var(--text-primary)" font-size="15" font-weight="650">${esc(center)}</text>
+    <text x="74" y="90" text-anchor="middle" fill="var(--text-secondary)" font-size="10">${esc(sub)}</text>
+  </svg>`;
+}
+
+function ring(percent, tone) {
+  const p = Math.min(100, Math.max(0, percent || 0));
+  const c = 2 * Math.PI * 42;
+  return `<svg class="ring ${tone || ""}" viewBox="0 0 108 108" role="img" aria-label="${Math.round(p)} percent used">
+    <circle class="track" cx="54" cy="54" r="42"></circle>
+    <circle class="val" cx="54" cy="54" r="42" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - p / 100)).toFixed(2)}"></circle>
+    <text x="54" y="58" text-anchor="middle">${Math.round(p)}%</text>
+  </svg>`;
+}
+
+function hbars(items, fmt) {
+  const max = Math.max(...items.map((x) => x.value), 1);
+  if (!items.length) return `<p class="muted">Nothing to chart yet.</p>`;
+  return `<div class="hbars">${items.map((it) => `
+    <button class="hbar" ${it.key ? `data-key="${esc(it.key)}"` : ""} title="${esc(it.title || it.label)}">
+      <span class="hbar-label">${esc(it.label)}</span>
+      <span class="hbar-track">${(it.parts || [{ value: it.value, color: it.color }]).map((p) => `<span style="width:${(p.value / max) * 100}%;background:${p.color}"></span>`).join("")}</span>
+      <span class="hbar-val">${fmt(it.value)}</span>
+    </button>`).join("")}</div>`;
+}
+
+function combinedHistory(agents) {
+  const series = agents.map((a) => a.history || []).filter((h) => h.length > 1);
+  if (!series.length) return [];
+  const n = Math.min(...series.map((h) => h.length));
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const pts = series.map((h) => h[h.length - n + i]);
+    out.push({ t: pts[0].t, mem: pts.reduce((s, p) => s + p.mem, 0), cpu: pts.reduce((s, p) => s + (p.cpu || 0), 0) });
+  }
+  return out;
+}
+
+function bindChartHover(root, hist) {
+  const ch = root?.querySelector(".chart");
+  if (!ch || !hist || hist.length < 2) return;
+  const svg = ch.querySelector("svg"), xh = ch.querySelector(".xhair");
+  const L = +ch.dataset.l, R = +ch.dataset.r, W = +ch.dataset.w;
+  svg.addEventListener("mousemove", (e) => {
+    const rect = svg.getBoundingClientRect();
+    const vx = ((e.clientX - rect.left) / rect.width) * W;
+    const f = Math.min(1, Math.max(0, (vx - L) / (W - L - R)));
+    const t = hist[0].t + f * (hist[hist.length - 1].t - hist[0].t);
+    let best = hist[0];
+    for (const p of hist) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    const px = L + ((best.t - hist[0].t) / Math.max(hist[hist.length - 1].t - hist[0].t, 1)) * (W - L - R);
+    xh.setAttribute("x1", px); xh.setAttribute("x2", px); xh.setAttribute("visibility", "visible");
+    showTip(e, `${new Date(best.t).toLocaleTimeString()}<br><b>${fmtKb(best.mem)}</b> · CPU ${fmtPct(best.cpu)}`);
+  });
+  svg.addEventListener("mouseleave", () => { xh.setAttribute("visibility", "hidden"); hideTip(); });
+}
+
 // ---------------------------------------------------------------- render: top
 function render() {
   const d = S.snap;
@@ -78,49 +149,97 @@ function render() {
 
   const sys = d.system;
   const used = sys.totalKb - sys.availKb;
-  const agents = d.agents.filter((a) => !isService(a)); // services are listed, but aren't agents
+  const agents = d.agents.filter((a) => !isService(a));
+  const tracked = d.agents;
   const agentKb = agents.reduce((s, a) => s + a.pssKb, 0);
+  const trackedKb = tracked.reduce((s, a) => s + a.pssKb, 0);
   const agentCpu = agents.reduce((s, a) => s + a.cpuPct, 0);
   const swapUsed = sys.swapTotalKb - sys.swapFreeKb;
   const working = agents.filter((a) => a.rex?.appState === "working").length;
+  const idle = agents.filter((a) => a.rex?.appState && a.rex.appState !== "working").length;
   const ramTone = sys.availKb / sys.totalKb < 0.1 ? "critical" : sys.availKb / sys.totalKb < 0.2 ? "warning" : null;
+  const otherUsed = Math.max(0, used - trackedKb);
+  const ramSegs = [
+    { label: "Agents and services", value: trackedKb, color: KIDS_C },
+    { label: "Everything else", value: otherUsed, color: "#6d7580" },
+    { label: "Free", value: sys.availKb, color: "#2c323a" },
+  ];
 
   $("#tiles").innerHTML = `
-    <div class="tile">
-      <div class="label">RAM in use ${ramTone ? `<span class="flag ${ramTone}">${LVL_IC[ramTone]} low</span>` : ""}</div>
-      <div class="value">${fmtKb(used)} <span class="muted" style="font-size:14px">/ ${fmtKb(sys.totalKb)}</span></div>
-      <div class="meter" title="Agents ${fmtKb(agentKb)} · Other ${fmtKb(Math.max(0, used - agentKb))} · Available ${fmtKb(sys.availKb)}">
-        <span style="width:${(agentKb / sys.totalKb) * 100}%;background:${KIDS_C}"></span>
-        <span style="width:${(Math.max(0, used - agentKb) / sys.totalKb) * 100}%;background:#6a6a6a"></span>
+    <div class="tile ram-card">
+      ${donut(ramSegs, fmtKb(sys.availKb), "free")}
+      <div>
+        <div class="label">Machine RAM ${ramTone ? `<span class="flag ${ramTone}">${LVL_IC[ramTone]} low</span>` : ""}</div>
+        <div class="value">${fmtKb(used)} <span class="muted" style="font-size:14px">/ ${fmtKb(sys.totalKb)}</span></div>
+        <div class="legend">${ramSegs.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)} · ${fmtKb(s.value)}</span>`).join("")}</div>
       </div>
-      <div class="sub"><span style="color:${KIDS_C}">■</span> agents · <span style="color:#6a6a6a">■</span> everything else · ${fmtKb(sys.availKb)} free</div>
     </div>
-    <div class="tile">
-      <div class="label">Agents' memory</div>
-      <div class="value">${fmtKb(agentKb)}</div>
-      <div class="sub">${Math.round((agentKb / sys.totalKb) * 100)}% of RAM, counted by fair share (PSS)</div>
-    </div>
-    <div class="tile">
-      <div class="label">Agents running</div>
-      <div class="value">${agents.length}</div>
-      <div class="sub">${working} working · ${agents.length - working} idle or not reporting</div>
-    </div>
-    <div class="tile">
-      <div class="label">Agents' CPU</div>
-      <div class="value">${fmtPct(agentCpu)}</div>
-      <div class="sub">of ${sys.cpus * 100}% (${sys.cpus} cores) · load ${sys.load1.toFixed(2)}</div>
-    </div>
-    <div class="tile">
-      <div class="label">Swap ${sys.swapTotalKb && swapUsed / sys.swapTotalKb > 0.9 ? `<span class="flag serious">▲ full</span>` : ""}</div>
-      <div class="value">${fmtKb(swapUsed)} <span class="muted" style="font-size:14px">/ ${fmtKb(sys.swapTotalKb)}</span></div>
-      <div class="meter"><span style="width:${sys.swapTotalKb ? (swapUsed / sys.swapTotalKb) * 100 : 0}%;background:#6a6a6a"></span></div>
+    <div class="kpis-top">
+      <div class="tile">
+        <div class="label">Agents running</div>
+        <div class="value">${agents.length}</div>
+        <div class="sub">${working} working · ${idle} idle · ${agents.length - working - idle} not reporting</div>
+      </div>
+      <div class="tile">
+        <div class="label">Agents' memory</div>
+        <div class="value">${fmtKb(agentKb)}</div>
+        <div class="sub">${Math.round((agentKb / sys.totalKb) * 100)}% of RAM, fair share</div>
+      </div>
+      <div class="tile">
+        <div class="label">Agents' CPU</div>
+        <div class="value">${fmtPct(agentCpu)}</div>
+        <div class="sub">of ${sys.cpus * 100}% · ${sys.cpus} cores · load ${sys.load1.toFixed(2)}</div>
+      </div>
+      <div class="tile">
+        <div class="label">Swap ${sys.swapTotalKb && swapUsed / sys.swapTotalKb > 0.9 ? `<span class="flag serious">▲ full</span>` : ""}</div>
+        <div class="value">${fmtKb(swapUsed)}</div>
+        <div class="meter"><span style="width:${sys.swapTotalKb ? (swapUsed / sys.swapTotalKb) * 100 : 0}%;background:#8b939e"></span></div>
+        <div class="sub">of ${fmtKb(sys.swapTotalKb)}</div>
+      </div>
     </div>`;
 
   $("#insights").innerHTML = d.insights
     .map((i) => `<div class="insight lvl-${i.level}"><span class="ic" aria-label="${i.level}">${LVL_IC[i.level]}</span><span>${esc(i.text)}</span></div>`)
     .join("");
 
-  // app filter chips
+  const byMem = [...tracked].sort((a, b) => b.pssKb - a.pssKb);
+  const byCpu = [...agents].sort((a, b) => b.cpuPct - a.cpuPct);
+  const hist = combinedHistory(tracked);
+  const stateSegs = [
+    { label: "Working", value: working, color: "var(--good)" },
+    { label: "Idle", value: idle, color: "var(--warning)" },
+    { label: "Not reporting", value: Math.max(0, agents.length - working - idle), color: "var(--other)" },
+  ];
+  $("#liveCharts").innerHTML = `
+    <div class="chart-card">
+      <div class="head"><h2>Memory by agent</h2><span class="muted">click a bar to analyze</span></div>
+      ${hbars(byMem.map((a) => ({
+        key: a.key,
+        label: `${a.appName}${isService(a) ? " · service" : ""}`,
+        title: a.rex?.title || a.cwd,
+        value: a.pssKb,
+        parts: [
+          { value: a.self.pssKb, color: SELF_C },
+          { value: Math.max(0, a.pssKb - a.self.pssKb), color: appColor(a.app) },
+        ],
+      })), fmtKb)}
+      <div class="legend"><span><i style="background:${SELF_C}"></i>agent process</span><span><i style="background:${KIDS_C}"></i>child processes, colored by app</span></div>
+    </div>
+    <div class="chart-card">
+      <div class="head"><h2>Who is busy</h2><span class="muted">${agents.length} agents</span></div>
+      <div class="ram-card" style="padding:0;grid-template-columns:148px 1fr">
+        ${donut(stateSegs.filter((s) => s.value), String(working), "working")}
+        <div class="legend" style="flex-direction:column;align-items:flex-start">${stateSegs.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)} · ${s.value}</span>`).join("")}</div>
+      </div>
+      <div class="head" style="margin-top:14px"><h2>CPU now</h2></div>
+      ${hbars(byCpu.map((a) => ({ key: a.key, label: a.appName, title: a.rex?.title || "", value: a.cpuPct, color: appColor(a.app) })), fmtPct)}
+    </div>
+    <div class="chart-card chart-wide">
+      <div class="head"><h2>Tracked memory, last few minutes</h2><span class="muted">${hist.length ? `${fmtKb(hist[hist.length - 1].mem)} now` : "collecting"}</span></div>
+      ${memChart(hist, "liveMemChart")}
+    </div>`;
+  bindChartHover($("#liveCharts"), hist);
+
   const apps = [...new Set(d.agents.map((a) => a.app))];
   $("#appFilters").innerHTML = apps
     .map((app) => {
@@ -195,33 +314,31 @@ function renderRows() {
       const kidsKb = Math.max(0, a.pssKb - a.self.pssKb);
       const worst = a.hints.find((h) => h.level === "critical") || a.hints.find((h) => h.level === "serious") || a.hints.find((h) => h.level === "warning");
       const sub = a.rex?.appMsg || a.rex?.title?.replace(/^[^\w~/]+\s*/, "") || shortPath(a.cwd);
-      return `<tr data-key="${a.key}" class="${S.sel === a.key ? "sel" : ""}">
-        <td>
-          <div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}
-            <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span>
-            ${worst ? `<span class="flags"><span class="flag ${worst.level}" title="${esc(worst.text)}">${LVL_IC[worst.level]}</span></span>` : ""}
+      return `<article class="agent-card ${S.sel === a.key ? "sel" : ""}" data-key="${a.key}">
+        <div class="row">
+          <div>
+            <div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}
+              <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span>
+              ${worst ? `<span class="flags"><span class="flag ${worst.level}" title="${esc(worst.text)}">${LVL_IC[worst.level]}</span></span>` : ""}
+            </div>
+            <div class="agent-sub" title="${esc(sub)}">${esc(sub)}</div>
           </div>
-          <div class="agent-sub" title="${esc(sub)}">${esc(sub)}</div>
-        </td>
-        <td class="where">${esc(where(a))}<div class="muted" title="${esc(a.cwd)}">${esc(shortPath(a.cwd).split("/").slice(-2).join("/"))}</div></td>
-        <td>${stateBadge(a)}${planLine(a)}</td>
-        <td class="memcell num">
-          <div class="v">${fmtKb(a.pssKb)}</div>
-          <div class="bar" title="Agent process ${fmtKb(a.self.pssKb)} · child processes ${fmtKb(kidsKb)}">
-            <span style="width:${(a.self.pssKb / maxKb) * 100}%;background:${SELF_C}"></span>
-            <span style="width:${(kidsKb / maxKb) * 100}%;background:${KIDS_C}"></span>
+          <div class="where">${esc(where(a))}<div class="muted" title="${esc(a.cwd)}">${esc(shortPath(a.cwd).split("/").slice(-2).join("/"))}</div>${stateBadge(a)}${planLine(a)}</div>
+          <div class="memcell">
+            <div class="v">${fmtKb(a.pssKb)} <span class="muted" style="font-weight:400">· CPU ${fmtPct(a.cpuPct)} · ${a.procCount} procs · ${dur(Date.now() - a.startedAt)}</span></div>
+            <div class="bar" title="Agent process ${fmtKb(a.self.pssKb)} · child processes ${fmtKb(kidsKb)}">
+              <span style="width:${(a.self.pssKb / maxKb) * 100}%;background:${SELF_C}"></span>
+              <span style="width:${(kidsKb / maxKb) * 100}%;background:${appColor(a.app)}"></span>
+            </div>
           </div>
-        </td>
-        <td class="sparkcell" data-key="${a.key}">${sparkline(a.history)}</td>
-        <td class="num">${fmtPct(a.cpuPct)}</td>
-        <td class="num">${a.procCount}</td>
-        <td class="num">${dur(Date.now() - a.startedAt)}</td>
-        <td><div class="actions">
-          <button class="btn small" data-act="analyze">Analyze</button>
-          ${a.rex ? `<button class="btn small ghost" data-act="jump" title="Focus this block in Rex">Jump</button>` : ""}
-          <button class="btn small danger" data-act="kill" title="Stop this agent and all its child processes">Stop</button>
-        </div></td>
-      </tr>`;
+          <div class="sparkcell" data-key="${a.key}">${sparkline(a.history)}</div>
+          <div class="actions">
+            <button class="btn small" data-act="analyze">Analyze</button>
+            ${a.rex ? `<button class="btn small ghost" data-act="jump" title="Focus this block in Rex">Jump</button>` : ""}
+            <button class="btn small danger" data-act="kill" title="Stop this agent and all its child processes">Stop</button>
+          </div>
+        </div>
+      </article>`;
     })
     .join("");
 }
@@ -259,8 +376,8 @@ function breakdown(a) {
   return { segs, color };
 }
 
-function memChart(hist) {
-  const W = 700, Hh = 160, L = 52, R = 10, T = 10, B = 22;
+function memChart(hist, id = "memChart") {
+  const W = 700, Hh = 180, L = 58, R = 12, T = 12, B = 24;
   if (!hist || hist.length < 2) return `<p class="muted">Collecting samples…</p>`;
   const vals = hist.map((p) => p.mem);
   const max = Math.max(...vals) * 1.1, min = 0;
@@ -270,13 +387,13 @@ function memChart(hist) {
   const ticks = [0, max / 2, max].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmtKb(v)}</text>`).join("");
   const path = hist.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.mem).toFixed(1)}`).join("");
   const area = `${path}L${x(t1)},${y(0)}L${x(t0)},${y(0)}Z`;
-  return `<div class="chart" id="memChart" data-l="${L}" data-r="${R}" data-w="${W}">
+  return `<div class="chart" id="${id}" data-l="${L}" data-r="${R}" data-w="${W}">
     <svg viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none">
       <g class="axis">${ticks}
         <text x="${L}" y="${Hh - 4}">${dur(t1 - t0)} ago</text><text x="${W - R}" y="${Hh - 4}" text-anchor="end">now</text></g>
-      <path d="${area}" fill="${KIDS_C}" fill-opacity="0.12"/>
+      <path d="${area}" fill="${KIDS_C}" fill-opacity="0.16"/>
       <path d="${path}" fill="none" stroke="${KIDS_C}" stroke-width="2" vector-effect="non-scaling-stroke"/>
-      <line id="xhair" y1="${T}" y2="${Hh - B}" stroke="var(--axis)" stroke-width="1" vector-effect="non-scaling-stroke" visibility="hidden"/>
+      <line class="xhair" y1="${T}" y2="${Hh - B}" stroke="var(--axis)" stroke-width="1" vector-effect="non-scaling-stroke" visibility="hidden"/>
     </svg></div>`;
 }
 
@@ -328,7 +445,7 @@ function renderDrawer() {
     </table>
 
     <h3>Memory over time</h3>
-    ${memChart(a.history)}
+    ${memChart(a.history, "memChart")}
 
     ${S.peek && S.peekKey === a.key ? `<h3>Terminal (last lines)</h3><pre class="peek">${esc(S.peek)}</pre>` : ""}
 
@@ -366,25 +483,7 @@ function renderDrawer() {
   });
   $("#stack").addEventListener("mouseleave", hideTip);
 
-  // hover: crosshair on the time chart
-  const ch = $("#memChart");
-  if (ch) {
-    const svg = ch.querySelector("svg"), xh = ch.querySelector("#xhair");
-    const L = +ch.dataset.l, R = +ch.dataset.r, W = +ch.dataset.w;
-    svg.addEventListener("mousemove", (e) => {
-      const rect = svg.getBoundingClientRect();
-      const vx = ((e.clientX - rect.left) / rect.width) * W;
-      const f = Math.min(1, Math.max(0, (vx - L) / (W - L - R)));
-      const h = a.history;
-      const t = h[0].t + f * (h[h.length - 1].t - h[0].t);
-      let best = h[0];
-      for (const p of h) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
-      const px = L + ((best.t - h[0].t) / Math.max(h[h.length - 1].t - h[0].t, 1)) * (W - L - R);
-      xh.setAttribute("x1", px); xh.setAttribute("x2", px); xh.setAttribute("visibility", "visible");
-      showTip(e, `${new Date(best.t).toLocaleTimeString()}<br><b>${fmtKb(best.mem)}</b> · CPU ${fmtPct(best.cpu)}`);
-    });
-    svg.addEventListener("mouseleave", () => { xh.setAttribute("visibility", "hidden"); hideTip(); });
-  }
+  bindChartHover($("#dBody"), a.history);
 }
 
 // ---------------------------------------------------------------- actions
@@ -537,6 +636,20 @@ function renderHib() {
 
 function renderHistory() {
   const h = S.hib;
+  const closed = h.history || [];
+  const freed = closed.reduce((s, e) => s + (e.memKb || 0), 0);
+  const byApp = {};
+  for (const e of closed) byApp[e.appName] = (byApp[e.appName] || 0) + (e.memKb || 0);
+  const recent = [...closed].sort((a, b) => b.hibernatedAt - a.hibernatedAt).slice(0, 8);
+  $("#historyCharts").innerHTML = `
+    <div class="chart-card">
+      <div class="head"><h2>Memory freed by recent closes</h2><span class="muted">${fmtKb(freed)} across ${closed.length}</span></div>
+      ${hbars(recent.map((e) => ({ label: e.title || e.appName, title: e.appName, value: e.memKb || 0, color: appColor(e.app) })), fmtKb)}
+    </div>
+    <div class="chart-card">
+      <div class="head"><h2>Freed by app</h2><span class="muted">${closed.filter((e) => e.status === "hibernated").length} still closed</span></div>
+      ${hbars(Object.entries(byApp).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value, color: appColor(closed.find((e) => e.appName === label)?.app) })), fmtKb)}
+    </div>`;
   const q = $("#hSearch").value.trim().toLowerCase();
   const showResumed = $("#hShowResumed").checked;
   const whereClosed = (e) => e.whereLabel || (e.rexSessionLabel ? `${e.rexSessionLabel} › W${e.rexWindowIndex}` : e.host || shortPath(e.cwd) || "unknown");
@@ -583,25 +696,47 @@ function renderTokens() {
   if (!t) return;
   $("#tokCount").textContent = (t.agents || []).length || "";
   $("#planLimits").innerHTML = (t.plans || []).map((p) => {
+    const worst = [...(p.bars || [])].sort((a, b) => b.percent - a.percent)[0];
+    const tone = worst && (worst.severity === "critical" || worst.percent >= 90) ? "critical" : worst && (worst.severity === "warning" || worst.percent >= 75) ? "warning" : "";
     const bars = (p.bars || []).map((b) => {
-      const tone = b.severity === "critical" || b.percent >= 90 ? "critical" : b.severity === "warning" || b.percent >= 75 ? "warning" : "";
+      const barTone = b.severity === "critical" || b.percent >= 90 ? "critical" : b.severity === "warning" || b.percent >= 75 ? "warning" : "";
       const reset = b.resetsAt ? ` · resets ${new Date(b.resetsAt).toLocaleString()}` : "";
-      return `<div class="limit-card ${tone}" style="margin-top:10px">
+      return `<div class="limit-line ${barTone}">
         <div class="label">${esc(b.label)} · ${Math.round(b.percent)}% used</div>
         <div class="meter" title="${esc(b.label)}"><span style="width:${Math.min(100, Math.max(0, b.percent))}%"></span></div>
         <div class="sub">${b.percent >= 100 ? "Limit reached" : `${Math.max(0, 100 - b.percent).toFixed(1)}% left`}${esc(reset)}</div>
       </div>`;
     }).join("");
     const when = p.fetchedAt ? `Updated ${new Date(p.fetchedAt).toLocaleString()}` : "";
-    return `<div class="tile limit-card ${((p.bars || []).some((b) => b.percent >= 90) ? "critical" : "")}">
-      <div class="label">${esc(p.appName)} plan</div>
-      <div class="value">${esc(p.plan)}</div>
-      <div class="sub">${esc(p.detail || "")}${p.detail && when ? " · " : ""}${esc(when)}</div>
-      ${bars}
-      ${p.note ? `<div class="sub">${esc(p.note)}</div>` : ""}
-    </div>`;
+    return `<article class="plan-card">
+      <div class="head"><h2>${esc(p.appName)}</h2><span class="muted">${esc(p.plan)}</span></div>
+      <div class="plan-body">
+        ${worst ? ring(worst.percent, tone) : `<div class="ring" style="display:grid;place-items:center;color:var(--text-secondary);font-size:12px;text-align:center">No meter</div>`}
+        <div>
+          <div class="sub">${esc(p.detail || "")}${p.detail && when ? " · " : ""}${esc(when)}</div>
+          ${bars}
+          ${p.note ? `<div class="sub">${esc(p.note)}</div>` : ""}
+        </div>
+      </div>
+    </article>`;
   }).join("");
   const rows = t.agents || [];
+  const charted = rows.filter((a) => a.tokens).sort((a, b) => b.tokens.total - a.tokens.total);
+  $("#tokenCharts").innerHTML = `
+    <div class="chart-card chart-wide">
+      <div class="head"><h2>Tokens by running agent</h2><span class="muted">input, output, and cache</span></div>
+      ${hbars(charted.map((a) => ({
+        label: `${a.appName} · ${a.title}`,
+        title: a.tokens.model || a.title,
+        value: a.tokens.total,
+        parts: [
+          { value: a.tokens.input || 0, color: "var(--s1)" },
+          { value: a.tokens.output || 0, color: "var(--s2)" },
+          { value: (a.tokens.cacheRead || 0) + (a.tokens.cacheWrite || 0), color: "var(--s3)" },
+        ],
+      })), fmtTok)}
+      <div class="legend"><span><i style="background:var(--s1)"></i>input</span><span><i style="background:var(--s2)"></i>output</span><span><i style="background:var(--s3)"></i>cache</span></div>
+    </div>`;
   $("#tokEmpty").hidden = rows.length > 0;
   $("#tokenRows").innerHTML = rows.map((a) => {
     const u = a.tokens;
@@ -687,13 +822,17 @@ const hideTip = () => ($("#tooltip").hidden = true);
 
 // ---------------------------------------------------------------- events
 $("#rows").addEventListener("click", (e) => {
-  const tr = e.target.closest("tr[data-key]");
-  if (!tr) return;
-  const a = agentByKey(tr.dataset.key);
+  const card = e.target.closest("[data-key]");
+  if (!card) return;
+  const a = agentByKey(card.dataset.key);
   const act = e.target.closest("[data-act]")?.dataset.act;
   if (act === "kill") return stopAgent(a);
   if (act === "jump") return jump(a);
-  openDrawer(tr.dataset.key);
+  openDrawer(card.dataset.key);
+});
+$("#liveCharts").addEventListener("click", (e) => {
+  const bar = e.target.closest(".hbar[data-key]");
+  if (bar) openDrawer(bar.dataset.key);
 });
 $("#rows").addEventListener("mousemove", (e) => {
   const cell = e.target.closest(".sparkcell");
