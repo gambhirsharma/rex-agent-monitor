@@ -3,6 +3,9 @@ post_install() {
 ==> Start the dashboard (as your normal user, not root):
       systemctl --user enable --now rex-agent-monitor
     Then open http://127.0.0.1:7777
+    For boot without a login: loginctl enable-linger $USER
+    To open it from other Tailscale devices, add Environment=REX_LISTEN=tailscale
+    to the user service and restart it, then use http://<tailscale-ip>:7777
 ==> Auto-close is on by default: agents idle for more than 4 hours are closed and
     saved to History. Change this in the bar at the top of the dashboard.
 ==> For the Rex command palette:

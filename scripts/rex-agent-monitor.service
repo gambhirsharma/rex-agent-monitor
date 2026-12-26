@@ -1,5 +1,6 @@
-# systemd user service: keeps the monitor (and auto-close) running in the background.
-# Install:  cargo build --release && cp scripts/rex-agent-monitor.service ~/.config/systemd/user/ && systemctl --user enable --now rex-agent-monitor
+# systemd user service: keeps the monitor (and auto-close) running after logout and reboot.
+# Install:  ./scripts/install-user-service.sh
+# Then open http://127.0.0.1:7777 locally, or this machine's Tailscale address on port 7777.
 [Unit]
 Description=Rex Agent Monitor (AI agent dashboard + auto-close)
 After=default.target
@@ -7,9 +8,13 @@ After=default.target
 [Service]
 WorkingDirectory=%h/coding/rex-ai-ui
 ExecStart=%h/coding/rex-ai-ui/target/release/rex-agent-monitor
-Restart=on-failure
-RestartSec=5
+Restart=always
+RestartSec=3
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# 7777 is the dashboard's dedicated port. Localhost stays available; Tailscale addresses are added when they appear.
+Environment=PORT=7777
+Environment=HOST=127.0.0.1
+Environment=REX_LISTEN=tailscale
 
 [Install]
 WantedBy=default.target

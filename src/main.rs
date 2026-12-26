@@ -1,6 +1,7 @@
 // Rex Agent Monitor - local dashboard for AI agents running on this machine / in Rex.
 mod agents;
 mod hibernate;
+mod listen;
 mod procs;
 mod rex;
 mod tokens;
@@ -18,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
+use listen::{bind_http, covers_all_interfaces, http_url, listen_mode, requested_host, requested_port, tailscale_addrs, unique_hosts, ListenMode};
 use util::{now_ms, parse_iso_ms, url_decode};
 
 const SAMPLE_MS: u64 = 2000;
@@ -492,9 +494,49 @@ fn static_file(path: &str) -> Resp {
 
 // ------------------------------------------------------------------ main
 
+fn serve(server: Server) {
+    for mut req in server.incoming_requests() {
+        thread::spawn(move || {
+            let resp = handle(&mut req);
+            let _ = req.respond(resp);
+        });
+    }
+}
+
+fn watch_tailscale(port: u16, already: Vec<String>) {
+    let mut bound: Vec<String> = already;
+    let mut warned_missing = false;
+    loop {
+        let addrs = tailscale_addrs();
+        if addrs.is_empty() {
+            if !warned_missing {
+                eprintln!("Tailscale is not up yet; the dashboard stays on localhost until a Tailscale address appears.");
+                warned_missing = true;
+            }
+        } else {
+            warned_missing = false;
+        }
+        for addr in addrs {
+            if bound.iter().any(|h| h == &addr) {
+                continue;
+            }
+            match bind_http(&addr, port) {
+                Ok(server) => {
+                    println!("Tailscale -> {}", http_url(&addr, port));
+                    bound.push(addr);
+                    thread::spawn(move || serve(server));
+                }
+                Err(e) => eprintln!("Couldn't listen on Tailscale {addr}:{port}: {e}"),
+            }
+        }
+        thread::sleep(Duration::from_secs(3));
+    }
+}
+
 fn main() {
-    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7777);
-    let host = std::env::var("HOST").ok().filter(|h| !h.is_empty()).unwrap_or_else(|| "127.0.0.1".into());
+    let port = requested_port();
+    let host = requested_host();
+    let mode = listen_mode();
 
     let cfg = hib::init();
     refresh_rex();
@@ -512,17 +554,19 @@ fn main() {
         }
     });
 
-    let server = match Server::http((host.as_str(), port)) {
+    let server = match bind_http(&host, port) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Couldn't listen on {host}:{port}: {e}");
+            eprintln!("Port {port} is reserved for Rex Agent Monitor. Stop the other process using it, or set PORT to a free port.");
             std::process::exit(1);
         }
     };
 
     let r = rex_snap();
     println!(
-        "Rex Agent Monitor -> http://{host}:{port}  (sampling every {}s, rex: {})",
+        "Rex Agent Monitor -> {}  (sampling every {}s, rex: {})",
+        http_url(&host, port),
         SAMPLE_MS / 1000,
         if r.ok { format!("{} blocks", r.blocks.len()) } else { r.error.clone().unwrap_or_default() }
     );
@@ -535,10 +579,13 @@ fn main() {
         }
     );
 
-    for mut req in server.incoming_requests() {
-        thread::spawn(move || {
-            let resp = handle(&mut req);
-            let _ = req.respond(resp);
-        });
+    if mode == ListenMode::Tailscale && !covers_all_interfaces(&host) {
+        let already = unique_hosts(std::iter::once(host.clone()));
+        thread::spawn(move || watch_tailscale(port, already));
+        println!("Tailscale listen is on: other devices on this tailnet can open the dashboard on port {port}.");
+    } else if mode == ListenMode::Tailscale {
+        println!("Listening on every interface, so Tailscale devices can use this machine's Tailscale address on port {port}.");
     }
+
+    serve(server);
 }

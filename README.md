@@ -10,7 +10,7 @@ cargo build --release
 cargo test                           # unit tests
 ```
 
-Settings come from environment variables: `PORT` (default 7777), `HOST` (default 127.0.0.1), `REX_BIN`, `REX_SERVER` (the Rex host label to query instead of the local server), `REX_AGENTS_DATA` (where config and History are kept; default `data/` in this folder, or `~/.local/state/rex-agent-monitor/` for the Arch package), and `REX_AGENTS_PUBLIC` (serve the UI from this folder instead of the built-in copy, handy while editing `public/`).
+Settings come from environment variables: `PORT` (default 7777, the dashboard's dedicated port), `HOST` (default 127.0.0.1), `REX_LISTEN` (`local` by default; `tailscale` also binds this machine's Tailscale addresses so other devices on the tailnet can open the dashboard), `REX_BIN`, `REX_SERVER` (the Rex host label to query instead of the local server), `REX_AGENTS_DATA` (where config and History are kept; default `data/` in this folder, or `~/.local/state/rex-agent-monitor/` for the Arch package), and `REX_AGENTS_PUBLIC` (serve the UI from this folder instead of the built-in copy, handy while editing `public/`). If `PORT` is already taken, the server exits instead of sharing that port.
 
 ## Install on Arch Linux
 
@@ -19,6 +19,8 @@ git clone https://github.com/gambhirsharma/rex-agent-monitor.git
 cd rex-agent-monitor/packaging/arch
 makepkg -si
 systemctl --user enable --now rex-agent-monitor   # then open http://127.0.0.1:7777
+# Optional Tailscale access: add Environment=REX_LISTEN=tailscale to the user service, then
+# systemctl --user daemon-reload && systemctl --user restart rex-agent-monitor
 ```
 
 This builds the latest commit on `main` as `rex-agent-monitor-git`. To update, run `git pull` and `makepkg -si` again, then restart the service. Remove it with `sudo pacman -R rex-agent-monitor-git`.
@@ -48,7 +50,7 @@ Safety measures:
 - Every action asks for confirmation first.
 - The server only signals PIDs that are currently inside a tracked agent tree, and it checks the process start time so a reused PID can't be hit.
 - Any request that changes something needs an `x-rex-agents: 1` header, which stops other websites from triggering actions through your browser.
-- The server listens on localhost only.
+- By default the server listens on localhost only. With `REX_LISTEN=tailscale` it also listens on this machine's Tailscale addresses, so any device on the same tailnet can open the dashboard and use its actions.
 
 Deep link to an agent's analysis: `http://127.0.0.1:7777/#agent=<pid>:<starttime>`.
 
@@ -69,12 +71,15 @@ Agents that have been idle for longer than the threshold (default **4 h**) are c
 - **Settings** are in the bar at the top of the page: on/off, hours, dry run, and whether to close the Rex block. They're stored in `data/config.json`. Every close, resume, and activity-log line is stored in SQLite at `data/monitor.db` (or `~/.local/state/rex-agent-monitor/monitor.db` for the Arch package), so the History tab still shows past closes after a restart.
 - **Hibernate now** in an agent's Analyze panel does the same thing manually.
 
-The checks only run while the server is running. To keep it running after logout or a reboot, install the user service:
+The checks only run while the server is running. To keep it running after logout or a reboot, and to open it from other devices on Tailscale, install the user service:
 
 ```sh
-cp scripts/rex-agent-monitor.service ~/.config/systemd/user/
-systemctl --user enable --now rex-agent-monitor
+./scripts/install-user-service.sh
 ```
+
+That builds the release binary, checks that TCP port 7777 is free, enables `rex-agent-monitor`, and prints the local and Tailscale URLs. If lingering is off, run `loginctl enable-linger $USER` once so the user service starts at boot without a login.
+
+Open `http://127.0.0.1:7777` on this computer, or `http://<tailscale-ip>:7777` / `http://<magicdns-name>:7777` from any other device on the tailnet. Port 7777 is reserved for this dashboard; the install script stops if another application already has it.
 
 ## In the Rex app
 
