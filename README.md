@@ -6,11 +6,11 @@ It's a single Rust binary with the web UI built in (about 9 MB of memory while r
 
 ```sh
 cargo build --release
-./target/release/rex-agent-monitor   # then open http://127.0.0.1:7777
+./target/release/rex-agent-monitor   # then open http://127.0.0.1:18742
 cargo test                           # unit tests
 ```
 
-Settings come from environment variables: `PORT` (default 7777, the dashboard's dedicated port), `HOST` (default 127.0.0.1), `REX_LISTEN` (`local` by default; `tailscale` also binds this machine's Tailscale addresses so other devices on the tailnet can open the dashboard), `REX_BIN`, `REX_SERVER` (the Rex host label to query instead of the local server), `REX_AGENTS_DATA` (where config and History are kept; default `data/` in this folder, or `~/.local/state/rex-agent-monitor/` for the Arch package), and `REX_AGENTS_PUBLIC` (serve the UI from this folder instead of the built-in copy, handy while editing `public/`). If `PORT` is already taken, the server exits instead of sharing that port.
+Settings come from environment variables: `PORT` (default 18742, the dashboard's dedicated port), `HOST` (default 127.0.0.1), `REX_LISTEN` (`local` by default; `tailscale` also binds this machine's Tailscale addresses so other devices on the tailnet can open the dashboard), `REX_BIN`, `REX_SERVER` (the Rex host label to query instead of the local server), `REX_AGENTS_DATA` (where config and History are kept; default `data/` in this folder, or `~/.local/state/rex-agent-monitor/` for the Arch package), and `REX_AGENTS_PUBLIC` (serve the UI from this folder instead of the built-in copy, handy while editing `public/`). If `PORT` is already taken, the server exits instead of sharing that port.
 
 ## Install on Arch Linux
 
@@ -18,7 +18,7 @@ Settings come from environment variables: `PORT` (default 7777, the dashboard's 
 git clone https://github.com/gambhirsharma/rex-agent-monitor.git
 cd rex-agent-monitor/packaging/arch
 makepkg -si
-systemctl --user enable --now rex-agent-monitor   # then open http://127.0.0.1:7777
+systemctl --user enable --now rex-agent-monitor   # then open http://127.0.0.1:18742
 # Optional Tailscale access: add Environment=REX_LISTEN=tailscale to the user service, then
 # systemctl --user daemon-reload && systemctl --user restart rex-agent-monitor
 ```
@@ -52,7 +52,7 @@ Safety measures:
 - Any request that changes something needs an `x-rex-agents: 1` header, which stops other websites from triggering actions through your browser.
 - By default the server listens on localhost only. With `REX_LISTEN=tailscale` it also listens on this machine's Tailscale addresses, so any device on the same tailnet can open the dashboard and use its actions.
 
-Deep link to an agent's analysis: `http://127.0.0.1:7777/#agent=<pid>:<starttime>`.
+Deep link to an agent's analysis: `http://127.0.0.1:18742/#agent=<pid>:<starttime>`.
 
 ## Auto-close idle agents and History
 
@@ -77,9 +77,9 @@ The checks only run while the server is running. To keep it running after logout
 ./scripts/install-user-service.sh
 ```
 
-That builds the release binary, checks that TCP port 7777 is free, enables `rex-agent-monitor`, and prints the local and Tailscale URLs. If lingering is off, run `loginctl enable-linger $USER` once so the user service starts at boot without a login.
+That builds the release binary, checks that TCP port 18742 is free, enables `rex-agent-monitor`, and prints the local and Tailscale URLs. If lingering is off, run `loginctl enable-linger $USER` once so the user service starts at boot without a login.
 
-Open `http://127.0.0.1:7777` on this computer, or `http://<tailscale-ip>:7777` / `http://<magicdns-name>:7777` from any other device on the tailnet. Port 7777 is reserved for this dashboard; the install script stops if another application already has it.
+Open `http://127.0.0.1:18742` on this computer, or `http://<tailscale-ip>:18742` / `http://<magicdns-name>:18742` from any other device on the tailnet. Port 18742 is reserved for this dashboard: it is unregistered with IANA, unused by common dev servers such as Vite, Next.js, and webpack, and outside the ephemeral port range. The install script stops if another application already has it.
 
 ## In the Rex app
 
@@ -99,7 +99,7 @@ ln -s ~/coding/rex-ai-ui/rex/agent-monitor.lua ~/.config/rex/agent-monitor.lua
 
 ```lua
 -- in ~/.config/rex/init.lua
-require("agent-monitor").setup({ open_url = "http://127.0.0.1:7777" })
+require("agent-monitor").setup({ open_url = "http://127.0.0.1:18742" })
 rex.bind("ctrl+s>m", "agents_list")
 rex.bind("ctrl+s>shift+m", "agents_this")
 ```

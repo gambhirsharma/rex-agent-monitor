@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build the release binary, install the user service, and keep the dashboard up after reboot.
-# The dashboard listens on localhost and on this machine's Tailscale addresses, port 7777.
+# The dashboard listens on localhost and on this machine's Tailscale addresses, port 18742.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PORT="${PORT:-7777}"
+PORT="${PORT:-18742}"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT="$UNIT_DIR/rex-agent-monitor.service"
 
@@ -27,7 +27,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --release
 
 mkdir -p "$UNIT_DIR"
-sed "s/PORT=7777/PORT=$PORT/" "$ROOT/scripts/rex-agent-monitor.service" > "$UNIT"
+sed "s/PORT=18742/PORT=$PORT/" "$ROOT/scripts/rex-agent-monitor.service" > "$UNIT"
 
 systemctl --user daemon-reload
 systemctl --user enable --now rex-agent-monitor.service

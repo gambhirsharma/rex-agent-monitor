@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use std::process::Command;
 use tiny_http::Server;
 
-pub const DEFAULT_PORT: u16 = 7777;
+/// Dedicated dashboard port. Unregistered with IANA, outside common dev-server defaults, and below the ephemeral range.
+pub const DEFAULT_PORT: u16 = 18742;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListenMode {
@@ -163,9 +164,9 @@ mod tests {
 
     #[test]
     fn formats_ipv6_urls_with_brackets() {
-        assert_eq!(http_url("127.0.0.1", 7777), "http://127.0.0.1:7777");
-        assert_eq!(http_url("fd7a:115c:a1e0::1", 7777), "http://[fd7a:115c:a1e0::1]:7777");
-        assert_eq!(bind_addr("fd7a:115c:a1e0::1", 7777), "[fd7a:115c:a1e0::1]:7777");
+        assert_eq!(http_url("127.0.0.1", DEFAULT_PORT), "http://127.0.0.1:18742");
+        assert_eq!(http_url("fd7a:115c:a1e0::1", DEFAULT_PORT), "http://[fd7a:115c:a1e0::1]:18742");
+        assert_eq!(bind_addr("fd7a:115c:a1e0::1", DEFAULT_PORT), "[fd7a:115c:a1e0::1]:18742");
     }
 
     #[test]

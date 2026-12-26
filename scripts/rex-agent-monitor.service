@@ -1,6 +1,6 @@
 # systemd user service: keeps the monitor (and auto-close) running after logout and reboot.
 # Install:  ./scripts/install-user-service.sh
-# Then open http://127.0.0.1:7777 locally, or this machine's Tailscale address on port 7777.
+# Then open http://127.0.0.1:18742 locally, or this machine's Tailscale address on port 18742.
 [Unit]
 Description=Rex Agent Monitor (AI agent dashboard + auto-close)
 After=default.target
@@ -11,8 +11,8 @@ ExecStart=%h/coding/rex-ai-ui/target/release/rex-agent-monitor
 Restart=always
 RestartSec=3
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# 7777 is the dashboard's dedicated port. Localhost stays available; Tailscale addresses are added when they appear.
-Environment=PORT=7777
+# 18742 is the dashboard's dedicated port. Localhost stays available; Tailscale addresses are added when they appear.
+Environment=PORT=18742
 Environment=HOST=127.0.0.1
 Environment=REX_LISTEN=tailscale
 
