@@ -4,9 +4,13 @@ After=default.target
 
 [Service]
 ExecStart=/usr/bin/rex-agent-monitor
-Restart=on-failure
-RestartSec=5
+Restart=always
+RestartSec=3
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PORT=18742
+Environment=HOST=127.0.0.1
+# Uncomment to open the dashboard on this machine's Tailscale addresses as well as localhost.
+# Environment=REX_LISTEN=tailscale
 
 [Install]
 WantedBy=default.target

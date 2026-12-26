@@ -2,7 +2,7 @@
 --
 -- Install: link this file next to init.lua and load it there:
 --   ln -s ~/coding/rex-ai-ui/rex/agent-monitor.lua ~/.config/rex/agent-monitor.lua
---   require("agent-monitor").setup({ open_url = "http://127.0.0.1:7777" })
+--   require("agent-monitor").setup({ open_url = "http://127.0.0.1:18742" })
 --
 -- Actions (search "Agents" in the palette, or `rex do <name>`):
 --   agents_list       list every agent, worst memory first; pick one to jump / open / close it
@@ -16,8 +16,8 @@
 local M = {}
 
 local cfg = {
-  api_url = "http://127.0.0.1:7777",
-  open_url = "http://127.0.0.1:7777",
+  api_url = "http://127.0.0.1:18742",
+  open_url = "http://127.0.0.1:18742",
   idle_warn_min = 30, -- mark agents idle longer than this
   mem_warn_mb = 500,  -- and using more memory than this
 }
