@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Agent Monitor · Rex</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -14,8 +14,8 @@
         <h1>Agent Monitor</h1>
         <p class="brand-sub">Memory, limits, and idle agents on this machine</p>
       </div>
-      <span id="rexChip" class="chip">Rex …</span>
     </div>
+    <span id="rexChip" class="chip">Rex …</span>
     <div class="top-right">
       <span id="updated" class="muted"></span>
       <button id="pauseBtn" class="btn ghost" title="Pause live updates">Pause</button>
@@ -57,7 +57,7 @@
       <section id="planLimits" class="plan-grid"></section>
       <section id="tokenCharts" class="charts"></section>
       <section class="panel">
-        <table class="agents">
+        <table class="agents token-table">
           <thead>
             <tr>
               <th>Agent</th>

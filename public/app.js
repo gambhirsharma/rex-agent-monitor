@@ -24,6 +24,8 @@ const dur = (ms) => {
   return `${Math.floor(s / 86400)}d ${Math.round((s % 86400) / 3600)}h`;
 };
 const idleMs = (a) => (a.rex?.appState && a.rex.appState !== "working" && a.rex.appUpdatedAt ? Date.now() - Date.parse(a.rex.appUpdatedAt) : 0);
+const narrowScreen = () => window.matchMedia("(max-width: 720px)").matches;
+const chartWidth = (el, pad, fallback) => Math.max(240, Math.round((el?.clientWidth || fallback) - pad));
 const isService = (a) => a.kind === "service";
 const where = (a) => a.host || (a.rex ? `${a.rex.sessionLabel} › W${a.rex.windowIndex}` : isService(a) ? "background service" : "outside Rex");
 const shortPath = (p) => (p || "").replace(/^\/home\/[^/]+/, "~");
@@ -51,7 +53,7 @@ async function poll() {
       if (m && S.snap.agents.some((a) => a.key === m[1])) openDrawer(m[1]);
       else if (S.sel) await loadDetail();
     } catch (e) {
-      $("#updated").textContent = "Can't reach the monitor server";
+      $("#updated").textContent = narrowScreen() ? "Offline" : "Can't reach the monitor server";
     }
   }
   setTimeout(poll, 2000);
@@ -142,9 +144,14 @@ function bindChartHover(root, hist) {
 // ---------------------------------------------------------------- render: top
 function render() {
   const d = S.snap;
-  $("#updated").textContent = `Updated ${new Date(d.at).toLocaleTimeString()}`;
+  const when = new Date(d.at);
+  $("#updated").textContent = narrowScreen()
+    ? when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : `Updated ${when.toLocaleTimeString()}`;
   const chip = $("#rexChip");
-  chip.textContent = d.rex.ok ? `Rex · ${d.rex.server} · ${d.rex.blocks} blocks` : `Rex unavailable`;
+  chip.textContent = d.rex.ok
+    ? (narrowScreen() ? `Rex · ${d.rex.blocks} blocks` : `Rex · ${d.rex.server} · ${d.rex.blocks} blocks`)
+    : `Rex unavailable`;
   chip.title = d.rex.error || "";
 
   const sys = d.system;
@@ -202,41 +209,12 @@ function render() {
     .map((i) => `<div class="insight lvl-${i.level}"><span class="ic" aria-label="${i.level}">${LVL_IC[i.level]}</span><span>${esc(i.text)}</span></div>`)
     .join("");
 
-  const byMem = [...tracked].sort((a, b) => b.pssKb - a.pssKb);
-  const byCpu = [...agents].sort((a, b) => b.cpuPct - a.cpuPct);
   const hist = combinedHistory(tracked);
-  const stateSegs = [
-    { label: "Working", value: working, color: "var(--good)" },
-    { label: "Idle", value: idle, color: "var(--warning)" },
-    { label: "Not reporting", value: Math.max(0, agents.length - working - idle), color: "var(--other)" },
-  ];
+  const chartW = chartWidth($("#liveCharts"), narrowScreen() ? 26 : 34, 960);
   $("#liveCharts").innerHTML = `
-    <div class="chart-card">
-      <div class="head"><h2>Memory by agent</h2><span class="muted">click a bar to analyze</span></div>
-      ${hbars(byMem.map((a) => ({
-        key: a.key,
-        label: `${a.appName}${isService(a) ? " · service" : ""}`,
-        title: a.rex?.title || a.cwd,
-        value: a.pssKb,
-        parts: [
-          { value: a.self.pssKb, color: SELF_C },
-          { value: Math.max(0, a.pssKb - a.self.pssKb), color: appColor(a.app) },
-        ],
-      })), fmtKb)}
-      <div class="legend"><span><i style="background:${SELF_C}"></i>agent process</span><span><i style="background:${KIDS_C}"></i>child processes, colored by app</span></div>
-    </div>
-    <div class="chart-card">
-      <div class="head"><h2>Who is busy</h2><span class="muted">${agents.length} agents</span></div>
-      <div class="ram-card" style="padding:0;grid-template-columns:148px 1fr">
-        ${donut(stateSegs.filter((s) => s.value), String(working), "working")}
-        <div class="legend" style="flex-direction:column;align-items:flex-start">${stateSegs.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)} · ${s.value}</span>`).join("")}</div>
-      </div>
-      <div class="head" style="margin-top:14px"><h2>CPU now</h2></div>
-      ${hbars(byCpu.map((a) => ({ key: a.key, label: a.appName, title: a.rex?.title || "", value: a.cpuPct, color: appColor(a.app) })), fmtPct)}
-    </div>
     <div class="chart-card chart-wide">
       <div class="head"><h2>Tracked memory, last few minutes</h2><span class="muted">${hist.length ? `${fmtKb(hist[hist.length - 1].mem)} now` : "collecting"}</span></div>
-      ${memChart(hist, "liveMemChart")}
+      ${memChart(hist, "liveMemChart", chartW)}
     </div>`;
   bindChartHover($("#liveCharts"), hist);
 
@@ -316,7 +294,7 @@ function renderRows() {
       const sub = a.rex?.appMsg || a.rex?.title?.replace(/^[^\w~/]+\s*/, "") || shortPath(a.cwd);
       return `<article class="agent-card ${S.sel === a.key ? "sel" : ""}" data-key="${a.key}">
         <div class="row">
-          <div>
+          <div class="agent-id">
             <div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}
               <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span>
               ${worst ? `<span class="flags"><span class="flag ${worst.level}" title="${esc(worst.text)}">${LVL_IC[worst.level]}</span></span>` : ""}
@@ -376,8 +354,10 @@ function breakdown(a) {
   return { segs, color };
 }
 
-function memChart(hist, id = "memChart") {
-  const W = 700, Hh = 180, L = 58, R = 12, T = 12, B = 24;
+function memChart(hist, id = "memChart", width = 900) {
+  // Use the real pixel width so the SVG viewBox matches the rendered box and
+  // axis text is never stretched horizontally.
+  const W = Math.max(240, Math.round(width)), Hh = 190, L = W < 420 ? 50 : 58, R = 14, T = 12, B = 26;
   if (!hist || hist.length < 2) return `<p class="muted">Collecting samples…</p>`;
   const vals = hist.map((p) => p.mem);
   const max = Math.max(...vals) * 1.1, min = 0;
@@ -388,7 +368,7 @@ function memChart(hist, id = "memChart") {
   const path = hist.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.mem).toFixed(1)}`).join("");
   const area = `${path}L${x(t1)},${y(0)}L${x(t0)},${y(0)}Z`;
   return `<div class="chart" id="${id}" data-l="${L}" data-r="${R}" data-w="${W}">
-    <svg viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none">
+    <svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Tracked memory over time">
       <g class="axis">${ticks}
         <text x="${L}" y="${Hh - 4}">${dur(t1 - t0)} ago</text><text x="${W - R}" y="${Hh - 4}" text-anchor="end">now</text></g>
       <path d="${area}" fill="${KIDS_C}" fill-opacity="0.16"/>
@@ -430,7 +410,7 @@ function renderDrawer() {
     <h3>Memory breakdown</h3>
     <div class="stack" id="stack">${segs.map((s, i) => `<span data-i="${i}" style="width:${(s.kb / total) * 100}%;background:${s.color}"></span>`).join("")}</div>
     <div class="legend">${segs.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)} · ${fmtKb(s.kb)}</span>`).join("")}</div>
-    <table class="comp">
+    <div class="table-wrap"><table class="comp">
       <thead><tr><th>Component</th><th class="num">Memory</th><th class="num">CPU</th><th class="num">Procs</th><th></th></tr></thead>
       <tbody>
         <tr><td><span class="dot" style="background:${appColor(a.app)}"></span> ${esc(a.appName)} process itself <span class="cat">agent</span></td><td class="num">${fmtKb(a.self.pssKb)}</td><td class="num">${fmtPct(a.self.cpuPct)}</td><td class="num">1</td><td></td></tr>
@@ -442,10 +422,10 @@ function renderDrawer() {
           )
           .join("")}
       </tbody>
-    </table>
+    </table></div>
 
     <h3>Memory over time</h3>
-    ${memChart(a.history, "memChart")}
+    ${memChart(a.history, "memChart", chartWidth($("#dBody"), narrowScreen() ? 30 : 38, 720))}
 
     ${S.peek && S.peekKey === a.key ? `<h3>Terminal (last lines)</h3><pre class="peek">${esc(S.peek)}</pre>` : ""}
 
@@ -463,15 +443,15 @@ function renderDrawer() {
     </div>
 
     <h3>Process tree (${a.tree.length})</h3>
-    <table class="tree">
+    <div class="table-wrap"><table class="tree">
       <thead><tr><th>Process</th><th class="num">PSS</th><th class="num">Heap</th><th class="num">CPU</th><th class="num">PID</th></tr></thead>
       <tbody>${a.tree
         .map(
           (r) => `<tr title="${esc(r.cmd)}"><td class="cmd" style="padding-left:${8 + r.depth * 14}px">${r.depth ? "└ " : ""}<b>${esc(r.name)}</b> <span class="muted">${esc(r.cmd.slice(0, 140))}</span></td>
-          <td class="num">${fmtKb(r.pssKb)}</td><td class="num">${fmtKb(r.anonKb)}</td><td class="num">${fmtPct(r.cpuPct)}</td><td class="num muted">${r.pid}</td></tr>`,
+          <td class="num" data-label="PSS">${fmtKb(r.pssKb)}</td><td class="num" data-label="Heap">${fmtKb(r.anonKb)}</td><td class="num" data-label="CPU">${fmtPct(r.cpuPct)}</td><td class="num muted" data-label="PID">${r.pid}</td></tr>`,
         )
         .join("")}</tbody>
-    </table>`;
+    </table></div>`;
   $("#dBody").scrollTop = scrollTop;
 
   // hover: stacked bar
@@ -624,7 +604,7 @@ function renderHib() {
         : "No agents waiting to close";
     $("#hibBar").innerHTML = `
       <span class="title">☾ Auto-close idle agents</span>
-      <label class="switch"><input type="checkbox" id="cfgEnabled" ${c.enabled ? "checked" : ""}/> On</label>
+      <label class="switch hib-on"><input type="checkbox" id="cfgEnabled" ${c.enabled ? "checked" : ""}/> On</label>
       <label class="switch">after <input type="number" id="cfgHours" min="0.25" max="168" step="0.5" value="${c.idleHours}"/> hours idle</label>
       <label class="switch" title="Log what would be closed, but close nothing"><input type="checkbox" id="cfgDry" ${c.dryRun ? "checked" : ""}/> Dry run</label>
       <label class="switch" title="Also close the Rex block once the agent exits (only if nothing else runs in it)"><input type="checkbox" id="cfgBlock" ${c.closeBlock ? "checked" : ""}/> Close Rex block too</label>
@@ -740,15 +720,15 @@ function renderTokens() {
   $("#tokEmpty").hidden = rows.length > 0;
   $("#tokenRows").innerHTML = rows.map((a) => {
     const u = a.tokens;
-    if (!u) return `<tr><td><div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}</div><div class="agent-sub">${esc(a.title)}</div></td><td colspan="6" class="muted">${esc(a.note || "No token record")}</td></tr>`;
+    if (!u) return `<tr><td data-label="Agent"><div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}</div><div class="agent-sub">${esc(a.title)}</div></td><td class="tok-note muted" colspan="6">${esc(a.note || "No token record")}</td></tr>`;
     return `<tr>
-      <td><div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)} <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span></div><div class="agent-sub" title="${esc(a.title)}">${esc(a.title)}</div></td>
-      <td>${esc(u.model || "—")}</td>
-      <td class="num">${fmtTok(u.input)}</td>
-      <td class="num">${fmtTok(u.output)}</td>
-      <td class="num" title="read ${u.cacheRead} · write ${u.cacheWrite}">${fmtTok((u.cacheRead || 0) + (u.cacheWrite || 0))}</td>
-      <td class="num">${fmtTok(u.total)}</td>
-      <td class="num">${u.cost == null ? "—" : `$${Number(u.cost).toFixed(2)}`}</td>
+      <td data-label="Agent"><div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)} <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span></div><div class="agent-sub" title="${esc(a.title)}">${esc(a.title)}</div></td>
+      <td data-label="Model">${esc(u.model || "—")}</td>
+      <td class="num" data-label="Input">${fmtTok(u.input)}</td>
+      <td class="num" data-label="Output">${fmtTok(u.output)}</td>
+      <td class="num" data-label="Cache" title="read ${u.cacheRead} · write ${u.cacheWrite}">${fmtTok((u.cacheRead || 0) + (u.cacheWrite || 0))}</td>
+      <td class="num" data-label="Total">${fmtTok(u.total)}</td>
+      <td class="num" data-label="Cost">${u.cost == null ? "—" : `$${Number(u.cost).toFixed(2)}`}</td>
     </tr>`;
   }).join("");
 }
@@ -891,4 +871,11 @@ addEventListener("hashchange", () => {
     S.sel = null;
     poll.didHash = false;
   }
+});
+addEventListener("resize", () => {
+  if (!S.snap) return;
+  render();
+  if (S.detail) renderDrawer();
+  if (S.tab === "history") renderHistory();
+  if (S.tab === "tokens") renderTokens();
 });
