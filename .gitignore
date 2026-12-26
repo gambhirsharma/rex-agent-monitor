@@ -5,6 +5,9 @@ data/*.json
 data/*.db
 data/*.db-*
 data/activity-seed.json
+data/activity-seed.json.imported
+# leftover from the earlier Bun/TypeScript server
+pnpm-lock.yaml
 # makepkg output
 packaging/arch/*
 !packaging/arch/PKGBUILD
