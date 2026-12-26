@@ -10,7 +10,20 @@ cargo build --release
 cargo test                           # unit tests
 ```
 
-Settings come from environment variables: `PORT` (default 7777), `HOST` (default 127.0.0.1), `REX_BIN`, `REX_SERVER` (the Rex host label to query instead of the local server), `REX_AGENTS_DATA` (where config and History are kept; default `data/` in this folder), and `REX_AGENTS_PUBLIC` (serve the UI from this folder instead of the built-in copy, handy while editing `public/`).
+Settings come from environment variables: `PORT` (default 7777), `HOST` (default 127.0.0.1), `REX_BIN`, `REX_SERVER` (the Rex host label to query instead of the local server), `REX_AGENTS_DATA` (where config and History are kept; default `data/` in this folder, or `~/.local/state/rex-agent-monitor/` for the Arch package), and `REX_AGENTS_PUBLIC` (serve the UI from this folder instead of the built-in copy, handy while editing `public/`).
+
+## Install on Arch Linux
+
+```sh
+git clone https://github.com/gambhirsharma/rex-agent-monitor.git
+cd rex-agent-monitor/packaging/arch
+makepkg -si
+systemctl --user enable --now rex-agent-monitor   # then open http://127.0.0.1:7777
+```
+
+This builds the latest commit on `main` as `rex-agent-monitor-git`. To update, run `git pull` and `makepkg -si` again, then restart the service. Remove it with `sudo pacman -R rex-agent-monitor-git`.
+
+The package keeps config and History in `~/.local/state/rex-agent-monitor/`, and puts the Rex palette script in `/usr/share/rex-agent-monitor/agent-monitor.lua`. Auto-close is on by default (see below).
 
 ## How it works
 
@@ -40,7 +53,7 @@ Deep link to an agent's analysis: `http://127.0.0.1:7777/#agent=<pid>:<starttime
 
 ## Auto-close idle agents and History
 
-Agents that have been idle for longer than the threshold (default **4 h**) are closed automatically, and each one is saved to the **History** tab. History shows the chat title, the folder, where it ran in Rex, and how much memory closing it freed. Click **▶ Resume** to reopen the same conversation in a new window in the same Rex session (`claude --resume <id>` / `opencode -s <id>`).
+Agents that have been idle for longer than the threshold (default **4 h**) are closed automatically, and each one is saved to the **History** tab. History shows the chat title, which agent it was, the folder, where it ran in Rex, when it was closed, how long it had been idle, and how much memory closing it freed. Click **▶ Resume** to reopen the same conversation in a new window in the same Rex session (`claude --resume <id>` / `opencode -s <id>`).
 
 - **Idle** means the agent reports itself idle: Claude Code through `~/.claude/sessions/<pid>.json`, opencode through its `session_v2` table and Rex's program status. The threshold counts from its last state change.
 - **Never closed:**
@@ -52,7 +65,7 @@ Agents that have been idle for longer than the threshold (default **4 h**) are c
   - agents launched by T3 Code, which manages them itself (they're labelled **T3 Code**, and the T3 server has its own **service** row);
   - any agent whose session can't be identified for certain, since it couldn't be resumed.
 - **Closing** saves the History entry first, then sends SIGTERM to the agent's whole process tree, then SIGKILL to anything still running after 5 s. If nothing else is left running in the agent's Rex block, the block is closed too.
-- **Settings** are in the bar at the top of the page: on/off, hours, dry run, and whether to close the Rex block. They're stored in `data/config.json`, and History is in `data/history.json`.
+- **Settings** are in the bar at the top of the page: on/off, hours, dry run, and whether to close the Rex block. They're stored in `data/config.json`. Every close, resume, and activity-log line is stored in SQLite at `data/monitor.db` (or `~/.local/state/rex-agent-monitor/monitor.db` for the Arch package), so the History tab still shows past closes after a restart.
 - **Hibernate now** in an agent's Analyze panel does the same thing manually.
 
 The checks only run while the server is running. To keep it running after logout or a reboot, install the user service:

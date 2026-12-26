@@ -1,0 +1,12 @@
+[Unit]
+Description=Rex Agent Monitor (AI agent dashboard + auto-close)
+After=default.target
+
+[Service]
+ExecStart=/usr/bin/rex-agent-monitor
+Restart=on-failure
+RestartSec=5
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

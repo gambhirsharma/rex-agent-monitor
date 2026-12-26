@@ -536,8 +536,11 @@ function renderHistory() {
   const h = S.hib;
   const q = $("#hSearch").value.trim().toLowerCase();
   const showResumed = $("#hShowResumed").checked;
-  const list = h.history.filter((e) => (showResumed || e.status === "hibernated") && (!q || `${e.title} ${e.cwd} ${e.rexSessionLabel}`.toLowerCase().includes(q)));
+  const whereClosed = (e) => e.whereLabel || (e.rexSessionLabel ? `${e.rexSessionLabel} › W${e.rexWindowIndex}` : e.host || shortPath(e.cwd) || "unknown");
+  const list = h.history.filter((e) => (showResumed || e.status === "hibernated") && (!q || `${e.title} ${e.cwd} ${e.appName} ${e.rexSessionLabel} ${e.whereLabel || ""} ${e.rexBlockTitle || ""} ${e.sessionId}`.toLowerCase().includes(q)));
   $("#hEmpty").hidden = list.length > 0;
+  const dbNote = $("#hDb");
+  if (dbNote) dbNote.textContent = h.dbPath ? `Saved on this computer in ${h.dbPath}` : "";
   let lastDay = "";
   $("#historyList").innerHTML = list
     .map((e) => {
@@ -545,12 +548,15 @@ function renderHistory() {
       const header = day !== lastDay ? `<div class="day">${day === new Date().toDateString() ? "Today" : esc(day)}</div>` : "";
       lastDay = day;
       const resumed = e.status === "resumed";
+      const closedAt = new Date(e.hibernatedAt).toLocaleString();
+      const ranFor = e.startedAt ? dur(e.hibernatedAt - e.startedAt) : null;
       return `${header}<div class="hcard ${resumed ? "resumed" : ""}" data-id="${esc(e.id)}">
         <span class="dot" style="background:${appColor(e.app)}"></span>
         <div class="main">
           <div class="htitle">${esc(e.title)}</div>
-          <div class="meta" title="${esc(e.cwd)}">${esc(e.appName)} · ${esc(shortPath(e.cwd))}${e.rexSessionLabel ? ` · was in ${esc(e.rexSessionLabel)} › W${e.rexWindowIndex}` : ""}</div>
-          <div class="meta">${resumed ? `Reopened ${new Date(e.resumedAt).toLocaleString()}` : `${e.trigger === "auto" ? "Auto-closed" : "Hibernated"} ${new Date(e.hibernatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`} · last active ${dur(e.hibernatedAt - e.lastActiveAt)} before closing · freed ${fmtKb(e.memKb)}</div>
+          <div class="meta" title="${esc(e.cwd)}">${esc(e.appName)}${e.pid ? ` · pid ${e.pid}` : ""} · ${esc(shortPath(e.cwd))}</div>
+          <div class="meta">Was running in ${esc(whereClosed(e))}${e.rexBlockTitle && e.rexBlockTitle !== e.title && e.rexBlockTitle !== e.appName && !e.rexBlockTitle.endsWith(e.title) ? ` · ${esc(e.rexBlockTitle)}` : ""}${e.blockClosed ? " · Rex block closed" : ""}</div>
+          <div class="meta">${resumed ? `Reopened ${new Date(e.resumedAt).toLocaleString()}` : `${e.trigger === "auto" ? "Auto-closed" : "Closed"} ${esc(closedAt)}`} · idle ${dur(e.hibernatedAt - e.lastActiveAt)} before closing${ranFor ? ` · ran ${ranFor}` : ""} · freed ${fmtKb(e.memKb)}</div>
         </div>
         <div class="btns">
           <button class="btn ${resumed ? "" : "primary"}" data-h="resume">${resumed ? "Open again" : "▶ Resume"}</button>
@@ -560,7 +566,13 @@ function renderHistory() {
       </div>`;
     })
     .join("");
-  $("#hibLog").innerHTML = h.log.length ? h.log.map((l) => `<div>${new Date(l.at).toLocaleString()} · ${esc(l.text)}</div>`).join("") : `<div>No activity yet.</div>`;
+  $("#hibLog").innerHTML = h.log.length
+    ? h.log.map((l) => {
+        const bits = [l.appName, l.title, l.whereLabel, l.cwd ? shortPath(l.cwd) : ""].filter(Boolean);
+        const detail = bits.length && bits.some((b) => !String(l.text).includes(b)) ? `<div class="muted">${esc(bits.join(" · "))}</div>` : "";
+        return `<div><div>${new Date(l.at).toLocaleString()} · ${esc(l.text)}</div>${detail}</div>`;
+      }).join("")
+    : `<div>No activity yet.</div>`;
 }
 
 $("#historyList").addEventListener("click", async (ev) => {

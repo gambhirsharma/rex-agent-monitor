@@ -53,12 +53,39 @@ pub struct HistoryEntry {
     pub status: String,  // hibernated | resumed
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub resumed_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pid: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub where_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rex_block_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rex_block_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rex_window_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub block_closed: Option<bool>,
 }
 
 #[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct LogLine {
     pub at: f64,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub where_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_id: Option<String>,
 }
 
 pub struct Store {
@@ -71,8 +98,22 @@ pub fn data_dir() -> &'static PathBuf {
     static D: OnceLock<PathBuf> = OnceLock::new();
     D.get_or_init(|| match std::env::var("REX_AGENTS_DATA") {
         Ok(d) if !d.is_empty() => PathBuf::from(d),
-        _ => Path::new(env!("CARGO_MANIFEST_DIR")).join("data"),
+        _ => default_data_dir(),
     })
+}
+
+#[cfg(not(feature = "packaged"))]
+fn default_data_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("data")
+}
+
+#[cfg(feature = "packaged")]
+fn default_data_dir() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".local/state"))
+        .join("rex-agent-monitor")
 }
 
 fn config_file() -> PathBuf {
@@ -81,6 +122,12 @@ fn config_file() -> PathBuf {
 fn history_file() -> PathBuf {
     data_dir().join("history.json")
 }
+fn db_file() -> PathBuf {
+    data_dir().join("monitor.db")
+}
+fn activity_seed_file() -> PathBuf {
+    data_dir().join("activity-seed.json")
+}
 
 fn write_json<T: Serialize>(file: &Path, data: &T) {
     let tmp = file.with_extension("json.tmp");
@@ -88,6 +135,237 @@ fn write_json<T: Serialize>(file: &Path, data: &T) {
     // atomic replace
     if let Err(e) = fs::write(&tmp, body).and_then(|_| fs::rename(&tmp, file)) {
         eprintln!("[hibernate] couldn't write {}: {e}", file.display());
+    }
+}
+
+fn open_db(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_millis(3000))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         CREATE TABLE IF NOT EXISTS history (
+            id TEXT PRIMARY KEY,
+            app TEXT NOT NULL,
+            app_name TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            cwd TEXT NOT NULL,
+            pid INTEGER,
+            where_label TEXT,
+            host TEXT,
+            rex_session_id TEXT,
+            rex_session_label TEXT,
+            rex_window_index INTEGER,
+            rex_window_label TEXT,
+            rex_block_id TEXT,
+            rex_block_title TEXT,
+            started_at REAL NOT NULL,
+            last_active_at REAL NOT NULL,
+            hibernated_at REAL NOT NULL,
+            mem_kb INTEGER NOT NULL,
+            proc_count INTEGER NOT NULL,
+            resume_cmd TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            status TEXT NOT NULL,
+            resumed_at REAL,
+            block_closed INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS history_closed_at ON history(hibernated_at DESC);
+         CREATE TABLE IF NOT EXISTS activity_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at REAL NOT NULL,
+            kind TEXT,
+            text TEXT NOT NULL,
+            title TEXT,
+            app_name TEXT,
+            cwd TEXT,
+            where_label TEXT,
+            history_id TEXT
+         );
+         CREATE INDEX IF NOT EXISTS activity_at ON activity_log(at DESC);",
+    )?;
+    Ok(conn)
+}
+
+fn db() -> MutexGuard<'static, Connection> {
+    static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
+    DB.get_or_init(|| {
+        let _ = fs::create_dir_all(data_dir());
+        let conn = open_db(&db_file()).unwrap_or_else(|e| {
+            eprintln!("[hibernate] couldn't open {}: {e}", db_file().display());
+            open_db(Path::new(":memory:")).expect("in-memory sqlite")
+        });
+        migrate_into(&conn);
+        Mutex::new(conn)
+    })
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+}
+
+fn insert_history(conn: &Connection, e: &HistoryEntry) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO history (
+            id, app, app_name, session_id, title, cwd, pid, where_label, host,
+            rex_session_id, rex_session_label, rex_window_index, rex_window_label,
+            rex_block_id, rex_block_title, started_at, last_active_at, hibernated_at,
+            mem_kb, proc_count, resume_cmd, trigger, status, resumed_at, block_closed
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
+        rusqlite::params![
+            e.id,
+            e.app,
+            e.app_name,
+            e.session_id,
+            e.title,
+            e.cwd,
+            e.pid,
+            e.where_label,
+            e.host,
+            e.rex_session_id,
+            e.rex_session_label,
+            e.rex_window_index,
+            e.rex_window_label,
+            e.rex_block_id,
+            e.rex_block_title,
+            e.started_at,
+            e.last_active_at,
+            e.hibernated_at,
+            e.mem_kb,
+            e.proc_count,
+            serde_json::to_string(&e.resume_cmd).unwrap_or_else(|_| "[]".into()),
+            e.trigger,
+            e.status,
+            e.resumed_at,
+            e.block_closed.map(|b| b as i64),
+        ],
+    )?;
+    Ok(())
+}
+
+fn row_history(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
+    let resume: String = r.get(20)?;
+    let closed: Option<i64> = r.get(24)?;
+    Ok(HistoryEntry {
+        id: r.get(0)?,
+        app: r.get(1)?,
+        app_name: r.get(2)?,
+        session_id: r.get(3)?,
+        title: r.get(4)?,
+        cwd: r.get(5)?,
+        pid: r.get(6)?,
+        where_label: r.get(7)?,
+        host: r.get(8)?,
+        rex_session_id: r.get(9)?,
+        rex_session_label: r.get(10)?,
+        rex_window_index: r.get(11)?,
+        rex_window_label: r.get(12)?,
+        rex_block_id: r.get(13)?,
+        rex_block_title: r.get(14)?,
+        started_at: r.get(15)?,
+        last_active_at: r.get(16)?,
+        hibernated_at: r.get(17)?,
+        mem_kb: r.get(18)?,
+        proc_count: r.get(19)?,
+        resume_cmd: serde_json::from_str(&resume).unwrap_or_default(),
+        trigger: r.get(21)?,
+        status: r.get(22)?,
+        resumed_at: r.get(23)?,
+        block_closed: closed.map(|n| n != 0),
+    })
+}
+
+fn load_history(conn: &Connection) -> Vec<HistoryEntry> {
+    let mut st = match conn.prepare(
+        "SELECT id, app, app_name, session_id, title, cwd, pid, where_label, host,
+                rex_session_id, rex_session_label, rex_window_index, rex_window_label,
+                rex_block_id, rex_block_title, started_at, last_active_at, hibernated_at,
+                mem_kb, proc_count, resume_cmd, trigger, status, resumed_at, block_closed
+         FROM history ORDER BY hibernated_at DESC",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[hibernate] couldn't read history: {e}");
+            return vec![];
+        }
+    };
+    st.query_map([], row_history).ok().map(|rows| rows.filter_map(|r| r.ok()).collect()).unwrap_or_default()
+}
+
+fn insert_log(conn: &Connection, line: &LogLine) {
+    if let Err(e) = conn.execute(
+        "INSERT INTO activity_log (at, kind, text, title, app_name, cwd, where_label, history_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        rusqlite::params![line.at, line.kind, line.text, line.title, line.app_name, line.cwd, line.where_label, line.history_id],
+    ) {
+        eprintln!("[hibernate] couldn't write activity log: {e}");
+    }
+    // Keep the on-disk log bounded; close records in `history` are kept.
+    let _ = conn.execute(
+        "DELETE FROM activity_log WHERE id NOT IN (SELECT id FROM activity_log ORDER BY at DESC LIMIT 2000)",
+        [],
+    );
+}
+
+fn load_log(conn: &Connection, limit: usize) -> Vec<LogLine> {
+    let mut st = match conn.prepare(
+        "SELECT at, text, kind, title, app_name, cwd, where_label, history_id
+         FROM activity_log ORDER BY at DESC, id DESC LIMIT ?1",
+    ) {
+        Ok(s) => s,
+        Err(_) => return vec![],
+    };
+    st.query_map([limit as i64], |r| {
+        Ok(LogLine {
+            at: r.get(0)?,
+            text: r.get(1)?,
+            kind: r.get(2)?,
+            title: r.get(3)?,
+            app_name: r.get(4)?,
+            cwd: r.get(5)?,
+            where_label: r.get(6)?,
+            history_id: r.get(7)?,
+        })
+    })
+    .ok()
+    .map(|rows| rows.filter_map(|r| r.ok()).collect())
+    .unwrap_or_default()
+}
+
+fn migrate_into(conn: &Connection) {
+    let history_n: i64 = conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0)).unwrap_or(0);
+    if history_n == 0 {
+        if let Ok(txt) = fs::read_to_string(history_file()) {
+            if let Ok(rows) = serde_json::from_str::<Vec<HistoryEntry>>(&txt) {
+                for e in &rows {
+                    let _ = insert_history(conn, e);
+                }
+            }
+        }
+    }
+    let log_n: i64 = conn.query_row("SELECT COUNT(*) FROM activity_log", [], |r| r.get(0)).unwrap_or(0);
+    if log_n == 0 {
+        if let Ok(txt) = fs::read_to_string(activity_seed_file()) {
+            if let Ok(rows) = serde_json::from_str::<Vec<Value>>(&txt) {
+                for row in rows {
+                    let line = LogLine {
+                        at: row.get("at").and_then(Value::as_f64).unwrap_or(0.0),
+                        text: row.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+                        kind: row.get("kind").and_then(Value::as_str).map(String::from).or_else(|| {
+                            row.get("text").and_then(Value::as_str).filter(|t| t.contains("dry run")).map(|_| "dry-run".into())
+                        }),
+                        title: None,
+                        app_name: None,
+                        cwd: None,
+                        where_label: None,
+                        history_id: None,
+                    };
+                    if !line.text.is_empty() {
+                        insert_log(conn, &line);
+                    }
+                }
+            }
+            let _ = fs::rename(activity_seed_file(), data_dir().join("activity-seed.json.imported"));
+        }
     }
 }
 
@@ -100,8 +378,9 @@ fn store() -> MutexGuard<'static, Store> {
         if !cf.exists() {
             write_json(&cf, &config);
         }
-        let history = fs::read_to_string(history_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        Mutex::new(Store { config, history, log: vec![] })
+        let conn_history = load_history(&db());
+        let conn_log = load_log(&db(), 200);
+        Mutex::new(Store { config, history: conn_history, log: conn_log })
     })
     .lock()
     .unwrap_or_else(|e| e.into_inner())
@@ -117,18 +396,37 @@ pub fn config() -> Config {
 }
 
 pub fn view() -> Value {
-    let s = store();
+    let config = store().config.clone();
+    let conn = db();
     serde_json::json!({
-        "config": s.config,
-        "history": s.history,
-        "log": &s.log[..s.log.len().min(50)],
+        "config": config,
+        "history": load_history(&conn),
+        "log": load_log(&conn, 200),
+        "dbPath": db_file(),
     })
 }
 
 fn say(text: String) {
-    println!("[hibernate] {text}");
+    say_event(LogLine {
+        at: now_ms(),
+        text,
+        kind: None,
+        title: None,
+        app_name: None,
+        cwd: None,
+        where_label: None,
+        history_id: None,
+    });
+}
+
+fn say_event(mut line: LogLine) {
+    if line.at == 0.0 {
+        line.at = now_ms();
+    }
+    println!("[hibernate] {}", line.text);
     let mut s = store();
-    s.log.insert(0, LogLine { at: now_ms(), text });
+    insert_log(&db(), &line);
+    s.log.insert(0, line);
     s.log.truncate(200);
 }
 
@@ -167,8 +465,21 @@ pub fn set_keep_alive(session_id: &str, keep: bool) -> Config {
     update_config(&serde_json::json!({ "keepAlive": set }))
 }
 
-fn save_history(s: &Store) {
-    write_json(&history_file(), &s.history);
+fn save_history_entry(e: &HistoryEntry) {
+    if let Err(err) = insert_history(&db(), e) {
+        eprintln!("[hibernate] couldn't save history: {err}");
+    }
+}
+
+fn agent_where(a: &Agent) -> String {
+    if let Some(host) = &a.host {
+        return host.clone();
+    }
+    match &a.rex {
+        Some(r) => format!("{} › W{}", r.block.session_label, r.block.window_index),
+        None if !a.parent_desc.is_empty() => a.parent_desc.clone(),
+        None => a.cwd.clone(),
+    }
 }
 
 // ------------------------------------------------------------------ session resolution
@@ -419,7 +730,8 @@ pub fn hibernate(a: &Agent, trigger: &str, deps: &dyn Deps) -> Result<HistoryEnt
 
 fn do_hibernate(a: &Agent, s: &SessionInfo, trigger: &str, deps: &dyn Deps) -> Result<HistoryEntry, String> {
     // 1. Record first, so the history survives even if closing goes wrong.
-    let entry = HistoryEntry {
+    let where_label = agent_where(a);
+    let mut entry = HistoryEntry {
         id: new_id(),
         app: a.app.clone(),
         app_name: a.app_name.clone(),
@@ -438,13 +750,19 @@ fn do_hibernate(a: &Agent, s: &SessionInfo, trigger: &str, deps: &dyn Deps) -> R
         trigger: trigger.into(),
         status: "hibernated".into(),
         resumed_at: None,
+        pid: Some(a.pid),
+        where_label: Some(where_label.clone()),
+        rex_block_id: a.rex.as_ref().map(|r| r.block.block_id.clone()),
+        rex_block_title: a.rex.as_ref().map(|r| r.block.title.clone()).filter(|t| !t.is_empty()),
+        rex_window_label: a.rex.as_ref().map(|r| r.block.window_label.clone()).filter(|t| !t.is_empty()),
+        host: a.host.clone(),
+        block_closed: None,
     };
     {
         let mut st = store();
-        // Re-closing a resumed session replaces its old entry instead of duplicating it.
-        st.history.retain(|h| h.session_id != s.session_id);
+        // Keep every close. A later resume updates this row; closing again adds a new one.
         st.history.insert(0, entry.clone());
-        save_history(&st);
+        save_history_entry(&entry);
     }
 
     // 2. Stop the agent and everything it started; force-kill stragglers after 5s.
@@ -467,6 +785,7 @@ fn do_hibernate(a: &Agent, s: &SessionInfo, trigger: &str, deps: &dyn Deps) -> R
     }
 
     // 3. Close the Rex block too, but only if nothing else is left running in its shell.
+    let mut block_closed = None;
     if let Some(r) = &a.rex {
         if config().close_block {
             if let Some(shell) = r.block.shell_pid {
@@ -474,32 +793,54 @@ fn do_hibernate(a: &Agent, s: &SessionInfo, trigger: &str, deps: &dyn Deps) -> R
                 deps.rescan();
                 if deps.children(shell).is_empty() {
                     // Blocks opened by Resume close on their own when the agent exits, so "not found" is fine.
-                    if let Err(e) = rex::close_block(&r.block.session_id, &r.block.block_id) {
-                        static NOT_FOUND: OnceLock<regex::Regex> = OnceLock::new();
-                        if !NOT_FOUND.get_or_init(|| regex::Regex::new(r"(?i)not.?found").unwrap()).is_match(&e) {
-                            say(format!("Couldn't close Rex block: {e}"));
+                    match rex::close_block(&r.block.session_id, &r.block.block_id) {
+                        Ok(_) => block_closed = Some(true),
+                        Err(e) => {
+                            static NOT_FOUND: OnceLock<regex::Regex> = OnceLock::new();
+                            if NOT_FOUND.get_or_init(|| regex::Regex::new(r"(?i)not.?found").unwrap()).is_match(&e) {
+                                block_closed = Some(true);
+                            } else {
+                                block_closed = Some(false);
+                                say(format!("Couldn't close Rex block: {e}"));
+                            }
                         }
                     }
+                } else {
+                    block_closed = Some(false);
                 }
             }
         }
     }
-    let where_ = match &a.rex {
-        Some(r) => format!("{} › W{}", r.block.session_label, r.block.window_index),
-        None => a.cwd.clone(),
-    };
-    say(format!(
-        "{} {} \"{}\" ({where_}), freed about {} MB",
-        if trigger == "auto" { "Auto-closed" } else { "Closed" },
-        a.app_name,
-        s.title,
-        (a.pss_kb as f64 / 1024.0).round()
-    ));
+    if block_closed.is_some() {
+        entry.block_closed = block_closed;
+        let mut st = store();
+        if let Some(h) = st.history.iter_mut().find(|h| h.id == entry.id) {
+            h.block_closed = block_closed;
+        }
+        save_history_entry(&entry);
+    }
+    let verb = if trigger == "auto" { "Auto-closed" } else { "Closed" };
+    say_event(LogLine {
+        at: now_ms(),
+        text: format!(
+            "{verb} {} \"{}\" ({where_label}), idle since {}, freed about {} MB",
+            a.app_name,
+            s.title,
+            local_time_string(s.last_active_at),
+            (a.pss_kb as f64 / 1024.0).round()
+        ),
+        kind: Some(if trigger == "auto" { "auto-close".into() } else { "close".into() }),
+        title: Some(s.title.clone()),
+        app_name: Some(a.app_name.clone()),
+        cwd: Some(a.cwd.clone()),
+        where_label: Some(where_label),
+        history_id: Some(entry.id.clone()),
+    });
     Ok(entry)
 }
 
 pub fn resume(id: &str) -> Result<(HistoryEntry, Option<String>), String> {
-    let entry = store().history.iter().find(|h| h.id == id).cloned().ok_or("No such history entry")?;
+    let entry = load_history(&db()).into_iter().find(|h| h.id == id).ok_or("No such history entry")?;
     if !Path::new(&entry.cwd).exists() {
         return Err(format!("The folder {} no longer exists", entry.cwd));
     }
@@ -517,20 +858,33 @@ pub fn resume(id: &str) -> Result<(HistoryEntry, Option<String>), String> {
     let out = rex::run(&entry.resume_cmd, in_session, &entry.cwd, Some(&label))?;
 
     let updated = {
+        let mut updated = entry.clone();
+        updated.status = "resumed".into();
+        updated.resumed_at = Some(now_ms());
+        save_history_entry(&updated);
         let mut st = store();
-        let e = st.history.iter_mut().find(|h| h.id == id).ok_or("No such history entry")?;
-        e.status = "resumed".into();
-        e.resumed_at = Some(now_ms());
-        let e = e.clone();
-        save_history(&st);
-        e
+        if let Some(e) = st.history.iter_mut().find(|h| h.id == id) {
+            *e = updated.clone();
+        } else {
+            st.history.insert(0, updated.clone());
+        }
+        updated
     };
-    say(format!(
-        "Resumed {} \"{}\"{}",
-        updated.app_name,
-        updated.title,
-        if in_session.is_some() { format!(" in {}", updated.rex_session_label.as_deref().unwrap_or("")) } else { String::new() }
-    ));
+    say_event(LogLine {
+        at: now_ms(),
+        text: format!(
+            "Resumed {} \"{}\"{}",
+            updated.app_name,
+            updated.title,
+            if in_session.is_some() { format!(" in {}", updated.rex_session_label.as_deref().unwrap_or("")) } else { String::new() }
+        ),
+        kind: Some("resume".into()),
+        title: Some(updated.title.clone()),
+        app_name: Some(updated.app_name.clone()),
+        cwd: Some(updated.cwd.clone()),
+        where_label: updated.where_label.clone().or_else(|| updated.rex_session_label.clone()),
+        history_id: Some(updated.id.clone()),
+    });
     let block_id = out
         .as_ref()
         .and_then(|o| o.get("block_ids"))
@@ -544,7 +898,9 @@ pub fn resume(id: &str) -> Result<(HistoryEntry, Option<String>), String> {
 pub fn remove_entry(id: &str) {
     let mut st = store();
     st.history.retain(|h| h.id != id);
-    save_history(&st);
+    if let Err(e) = db().execute("DELETE FROM history WHERE id = ?1", [id]) {
+        eprintln!("[hibernate] couldn't remove history entry: {e}");
+    }
 }
 
 // ------------------------------------------------------------------ scheduler
@@ -563,17 +919,38 @@ pub fn tick(deps: &dyn Deps) {
         if config().dry_run {
             let first = NOTED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(a.key.clone());
             if first {
-                say(format!(
-                    "[dry run] Would close {} \"{}\" (idle since {})",
-                    a.app_name,
-                    p.title.unwrap_or_default(),
-                    local_time_string(p.last_active_at.unwrap_or(0.0))
-                ));
+                let where_label = agent_where(&a);
+                let title = p.title.clone().unwrap_or_default();
+                say_event(LogLine {
+                    at: now_ms(),
+                    text: format!(
+                        "[dry run] Would close {} \"{}\" ({where_label}, {}), idle since {}",
+                        a.app_name,
+                        title,
+                        a.cwd,
+                        local_time_string(p.last_active_at.unwrap_or(0.0))
+                    ),
+                    kind: Some("dry-run".into()),
+                    title: Some(title),
+                    app_name: Some(a.app_name.clone()),
+                    cwd: Some(a.cwd.clone()),
+                    where_label: Some(where_label),
+                    history_id: None,
+                });
             }
             continue;
         }
         if let Err(e) = hibernate(&a, "auto", deps) {
-            say(format!("Couldn't close {} pid {}: {e}", a.app_name, a.pid));
+            say_event(LogLine {
+                at: now_ms(),
+                text: format!("Couldn't close {} \"{}\" pid {}: {e}", a.app_name, p.title.clone().unwrap_or_default(), a.pid),
+                kind: Some("error".into()),
+                title: p.title,
+                app_name: Some(a.app_name.clone()),
+                cwd: Some(a.cwd.clone()),
+                where_label: Some(agent_where(&a)),
+                history_id: None,
+            });
         }
     }
 }
@@ -650,5 +1027,68 @@ mod tests {
         let back = serde_json::to_value(&h).unwrap();
         assert!(back[0].get("resumedAt").is_none());
         assert_eq!(back[0]["appName"], "Claude Code");
+        assert!(back[0].get("pid").is_none());
+    }
+
+    #[test]
+    fn sqlite_keeps_close_history_and_log() {
+        let path = std::env::temp_dir().join(format!("rex-monitor-test-{}.db", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let conn = open_db(&path).unwrap();
+        let entry = HistoryEntry {
+            id: "h1".into(),
+            app: "claude-code".into(),
+            app_name: "Claude Code".into(),
+            session_id: "sess".into(),
+            title: "Email extension UI".into(),
+            cwd: "/home/eagle/coding/astris-bot".into(),
+            rex_session_id: Some("sid".into()),
+            rex_session_label: Some("astris-bot".into()),
+            rex_window_index: Some(2),
+            started_at: 1.0,
+            last_active_at: 2.0,
+            hibernated_at: 3.0,
+            mem_kb: 90_000,
+            proc_count: 4,
+            resume_cmd: vec!["claude".into(), "--resume".into(), "sess".into()],
+            trigger: "auto".into(),
+            status: "hibernated".into(),
+            resumed_at: None,
+            pid: Some(42),
+            where_label: Some("astris-bot › W2".into()),
+            rex_block_id: Some("blk".into()),
+            rex_block_title: Some("Email extension UI".into()),
+            rex_window_label: None,
+            host: None,
+            block_closed: Some(true),
+        };
+        insert_history(&conn, &entry).unwrap();
+        insert_log(
+            &conn,
+            &LogLine {
+                at: 3.0,
+                text: "Auto-closed Claude Code".into(),
+                kind: Some("auto-close".into()),
+                title: Some(entry.title.clone()),
+                app_name: Some(entry.app_name.clone()),
+                cwd: Some(entry.cwd.clone()),
+                where_label: entry.where_label.clone(),
+                history_id: Some(entry.id.clone()),
+            },
+        );
+        let rows = load_history(&conn);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Email extension UI");
+        assert_eq!(rows[0].where_label.as_deref(), Some("astris-bot › W2"));
+        assert_eq!(rows[0].pid, Some(42));
+        assert_eq!(rows[0].block_closed, Some(true));
+        assert_eq!(rows[0].resume_cmd, vec!["claude", "--resume", "sess"]);
+        let log = load_log(&conn, 10);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].title.as_deref(), Some("Email extension UI"));
+        assert_eq!(log[0].where_label.as_deref(), Some("astris-bot › W2"));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("db-wal"));
+        let _ = fs::remove_file(path.with_extension("db-shm"));
     }
 }

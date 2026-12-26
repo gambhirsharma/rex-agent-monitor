@@ -1,0 +1,22 @@
+pkgbase = rex-agent-monitor-git
+	pkgdesc = Local dashboard for AI coding agents: memory, CPU, idle time and auto-close
+	pkgver = 0.2.0
+	pkgrel = 1
+	url = https://github.com/gambhirsharma/rex-agent-monitor
+	install = rex-agent-monitor.install
+	arch = x86_64
+	arch = aarch64
+	license = custom
+	makedepends = cargo
+	makedepends = git
+	depends = gcc-libs
+	depends = glibc
+	optdepends = rex: show which pane each agent runs in, jump to it and resume closed agents
+	optdepends = curl: Rex command palette actions
+	provides = rex-agent-monitor
+	conflicts = rex-agent-monitor
+	options = !lto
+	source = rex-agent-monitor::git+https://github.com/gambhirsharma/rex-agent-monitor.git
+	sha256sums = SKIP
+
+pkgname = rex-agent-monitor-git

@@ -2,3 +2,12 @@ node_modules/
 target/
 # runtime state written by the server
 data/*.json
+data/*.db
+data/*.db-*
+data/activity-seed.json
+# makepkg output
+packaging/arch/*
+!packaging/arch/PKGBUILD
+!packaging/arch/.SRCINFO
+!packaging/arch/*.install
+!packaging/arch/*.service

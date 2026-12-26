@@ -1,0 +1,52 @@
+# Builds the latest commit on main.
+#   makepkg -si
+pkgname=rex-agent-monitor-git
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Local dashboard for AI coding agents: memory, CPU, idle time and auto-close"
+arch=('x86_64' 'aarch64')
+url="https://github.com/gambhirsharma/rex-agent-monitor"
+license=('custom') # the repository has no license file yet
+depends=('gcc-libs' 'glibc')
+makedepends=('cargo' 'git')
+optdepends=('rex: show which pane each agent runs in, jump to it and resume closed agents'
+            'curl: Rex command palette actions')
+provides=('rex-agent-monitor')
+conflicts=('rex-agent-monitor')
+options=('!lto') # the bundled SQLite is C; makepkg's GCC LTO objects don't link with rustc
+install=rex-agent-monitor.install
+source=("rex-agent-monitor::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd rex-agent-monitor
+  printf '%s.r%s.g%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" \
+    "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd rex-agent-monitor
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd rex-agent-monitor
+  export CARGO_TARGET_DIR=target
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  cargo build --frozen --release --features packaged
+}
+
+check() {
+  cd rex-agent-monitor
+  export CARGO_TARGET_DIR=target
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  cargo test --frozen --release --features packaged
+}
+
+package() {
+  cd rex-agent-monitor
+  install -Dm755 target/release/rex-agent-monitor -t "$pkgdir/usr/bin"
+  install -Dm644 packaging/arch/rex-agent-monitor.service -t "$pkgdir/usr/lib/systemd/user"
+  install -Dm644 rex/agent-monitor.lua -t "$pkgdir/usr/share/rex-agent-monitor"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/rex-agent-monitor"
+}
