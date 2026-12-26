@@ -450,10 +450,20 @@ fn handle(req: &mut Request) -> Resp {
 
 // ------------------------------------------------------------------ static files
 
-const EMBEDDED: &[(&str, &str, &str)] = &[
+const EMBEDDED_TEXT: &[(&str, &str, &str)] = &[
     ("index.html", "text/html;charset=utf-8", include_str!("../public/index.html")),
     ("app.js", "text/javascript;charset=utf-8", include_str!("../public/app.js")),
     ("style.css", "text/css;charset=utf-8", include_str!("../public/style.css")),
+    ("favicon.svg", "image/svg+xml", include_str!("../public/favicon.svg")),
+];
+
+const EMBEDDED_BIN: &[(&str, &str, &[u8])] = &[
+    ("favicon.ico", "image/x-icon", include_bytes!("../public/favicon.ico")),
+    ("favicon-16.png", "image/png", include_bytes!("../public/favicon-16.png")),
+    ("favicon-32.png", "image/png", include_bytes!("../public/favicon-32.png")),
+    ("favicon-48.png", "image/png", include_bytes!("../public/favicon-48.png")),
+    ("apple-touch-icon.png", "image/png", include_bytes!("../public/apple-touch-icon.png")),
+    ("icon-192.png", "image/png", include_bytes!("../public/icon-192.png")),
 ];
 
 fn content_type(name: &str) -> &'static str {
@@ -484,8 +494,10 @@ fn static_file(path: &str) -> Resp {
         if let Ok(data) = std::fs::read(dir.join(name)) {
             return Response::from_data(data).with_header(header("content-type", content_type(name)));
         }
-    } else if let Some((_, ct, body)) = EMBEDDED.iter().find(|(n, _, _)| *n == name) {
-        return Response::from_data(body.as_bytes().to_vec()).with_header(header("content-type", ct));
+    } else if let Some((_, ct, body)) = EMBEDDED_TEXT.iter().find(|(n, _, _)| *n == name) {
+        return Response::from_data(body.as_bytes().to_vec()).with_header(header("content-type", *ct));
+    } else if let Some((_, ct, body)) = EMBEDDED_BIN.iter().find(|(n, _, _)| *n == name) {
+        return Response::from_data(body.to_vec()).with_header(header("content-type", *ct));
     }
     Response::from_data(b"not found".to_vec()).with_status_code(404)
 }

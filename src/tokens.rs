@@ -68,6 +68,24 @@ pub struct Report {
     pub at: f64,
     pub plans: Vec<PlanLimit>,
     pub agents: Vec<AgentTokens>,
+    pub notices: Vec<HomeNotice>,
+}
+
+/// Homepage card: refill time when a meter is heavily used, or remaining
+/// weekly tokens when that weekly meter still has plenty left.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeNotice {
+    pub app: String,
+    pub app_name: String,
+    pub plan: String,
+    pub bar_id: String,
+    pub label: String,
+    pub percent: f64,
+    pub percent_left: f64,
+    pub resets_at: Option<String>,
+    pub kind: String,
+    pub severity: String,
 }
 
 fn home() -> PathBuf {
@@ -98,7 +116,55 @@ pub fn report(agents: &[Agent]) -> Report {
         });
     }
     grok_sessions.clear();
-    Report { at: crate::util::now_ms(), plans: vec![claude_plan(), grok_plan(), opencode_plan()], agents: rows }
+    let plans = vec![claude_plan(), grok_plan(), opencode_plan()];
+    let notices = homepage_notices(&plans);
+    Report { at: crate::util::now_ms(), plans, agents: rows, notices }
+}
+
+const HIGH_USE_PERCENT: f64 = 70.0;
+const WEEKLY_LEFT_PERCENT: f64 = 60.0;
+
+fn is_weekly(bar: &LimitBar) -> bool {
+    let id = bar.id.to_ascii_lowercase();
+    let label = bar.label.to_ascii_lowercase();
+    id.contains("weekly") || label.contains("weekly")
+}
+
+fn homepage_notices(plans: &[PlanLimit]) -> Vec<HomeNotice> {
+    let mut out = Vec::new();
+    for plan in plans {
+        let weekly_all_hot = plan.bars.iter().any(|b| b.id == "weekly_all" && b.percent >= HIGH_USE_PERCENT);
+        for bar in &plan.bars {
+            let left = (100.0 - bar.percent).max(0.0);
+            let kind = if bar.percent >= HIGH_USE_PERCENT {
+                if bar.id == "weekly_scoped" && weekly_all_hot {
+                    continue;
+                }
+                "refill"
+            } else if is_weekly(bar) && left + f64::EPSILON >= WEEKLY_LEFT_PERCENT {
+                "weekly"
+            } else {
+                continue;
+            };
+            out.push(HomeNotice {
+                app: plan.app.clone(),
+                app_name: plan.app_name.clone(),
+                plan: plan.plan.clone(),
+                bar_id: bar.id.clone(),
+                label: bar.label.clone(),
+                percent: bar.percent,
+                percent_left: left,
+                resets_at: bar.resets_at.clone(),
+                kind: kind.into(),
+                severity: bar.severity.clone(),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        let rank = |n: &HomeNotice| if n.kind == "refill" { 0 } else { 1 };
+        rank(a).cmp(&rank(b)).then(b.percent.partial_cmp(&a.percent).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    out
 }
 
 fn agent_title(a: &Agent) -> String {
@@ -808,5 +874,73 @@ mod tests {
         assert_eq!(plan.plan, "Console");
         assert!(plan.bars.is_empty());
         assert!(plan.note.as_deref().unwrap().contains("Console Billing"));
+    }
+
+    fn bar(id: &str, label: &str, percent: f64, resets: Option<&str>) -> LimitBar {
+        LimitBar {
+            id: id.into(),
+            label: label.into(),
+            percent,
+            resets_at: resets.map(String::from),
+            severity: if percent >= 90.0 { "critical".into() } else if percent >= 75.0 { "warning".into() } else { "normal".into() },
+        }
+    }
+
+    fn plan(app: &str, name: &str, bars: Vec<LimitBar>) -> PlanLimit {
+        PlanLimit {
+            app: app.into(),
+            app_name: name.into(),
+            plan: "Test".into(),
+            detail: None,
+            bars,
+            fetched_at: None,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn homepage_shows_refill_when_usage_is_high() {
+        let plans = vec![plan(
+            "claude-code",
+            "Claude Code",
+            vec![
+                bar("session", "5-hour session", 76.0, Some("2026-12-26T20:00:00Z")),
+                bar("weekly_all", "Weekly", 40.0, Some("2026-12-27T23:00:00Z")),
+                bar("weekly_scoped", "Weekly Fable", 82.0, Some("2026-12-27T23:00:00Z")),
+            ],
+        )];
+        let notices = homepage_notices(&plans);
+        assert_eq!(notices.len(), 3);
+        assert_eq!(notices[0].kind, "refill");
+        assert_eq!(notices[0].bar_id, "weekly_scoped");
+        assert_eq!(notices[0].resets_at.as_deref(), Some("2026-12-27T23:00:00Z"));
+        assert_eq!(notices[1].bar_id, "session");
+        assert_eq!(notices[2].kind, "weekly");
+        assert_eq!(notices[2].percent_left, 60.0);
+    }
+
+    #[test]
+    fn homepage_hides_quiet_meters_and_duplicate_weekly() {
+        let plans = vec![
+            plan(
+                "claude-code",
+                "Claude Code",
+                vec![
+                    bar("session", "5-hour session", 20.0, None),
+                    bar("weekly_all", "Weekly", 100.0, Some("2026-12-27T23:00:00Z")),
+                    bar("weekly_scoped", "Weekly Fable", 100.0, Some("2026-12-27T23:00:00Z")),
+                ],
+            ),
+            plan("grok", "Grok", vec![bar("weekly", "Weekly limit", 18.5, Some("2027-01-01T10:07:31Z"))]),
+            plan("opencode", "OpenCode", vec![bar("rolling", "5-hour", 30.0, Some("2026-12-26T20:00:00Z"))]),
+        ];
+        let notices = homepage_notices(&plans);
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0].app, "claude-code");
+        assert_eq!(notices[0].kind, "refill");
+        assert_eq!(notices[0].bar_id, "weekly_all");
+        assert_eq!(notices[1].app, "grok");
+        assert_eq!(notices[1].kind, "weekly");
+        assert!(notices[1].percent_left > 80.0);
     }
 }

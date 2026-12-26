@@ -54,6 +54,17 @@ main { padding: 18px 22px 48px; max-width: 1440px; margin: 0 auto; }
 
 .overview { display: grid; grid-template-columns: 280px 1fr; gap: 12px; margin-bottom: 12px; }
 .kpis-top { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.token-home { margin-bottom: 12px; cursor: pointer; }
+.token-home .head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; margin-bottom: 10px; }
+.token-home h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.token-home-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.token-notice .label { display: flex; align-items: center; gap: 8px; }
+.token-notice .meter > span { background: var(--accent); }
+.token-notice.warning { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
+.token-notice.warning .meter > span { background: var(--warning); }
+.token-notice.critical { border-color: color-mix(in srgb, var(--critical) 50%, var(--border)); }
+.token-notice.critical .meter > span { background: var(--critical); }
+.token-notice .refill { color: var(--text-primary); }
 .tile, .chart-card, .plan-card, .agent-card {
   background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px;
 }
@@ -245,6 +256,8 @@ pre.peek { background: #0f0f0f; border: 1px solid var(--border); border-radius: 
 
   .overview { gap: 8px; margin-bottom: 8px; }
   .kpis-top { gap: 8px; }
+  .token-home .head { flex-wrap: wrap; align-items: flex-start; }
+  .token-home-grid { gap: 8px; }
   .tile { padding: 10px 12px; }
   .tile .value { font-size: 22px; }
   .ram-card { grid-template-columns: 108px 1fr; gap: 6px; padding: 10px 12px; }

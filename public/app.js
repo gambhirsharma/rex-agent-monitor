@@ -172,6 +172,8 @@ function render() {
     { label: "Free", value: sys.availKb, color: "#2c323a" },
   ];
 
+  renderTokenHome();
+
   $("#tiles").innerHTML = `
     <div class="tile ram-card">
       ${donut(ramSegs, fmtKb(sys.availKb), "free")}
@@ -671,9 +673,49 @@ function renderHistory() {
     : `<div>No activity yet.</div>`;
 }
 
+function refillWhen(iso) {
+  if (!iso) return "Refill time unknown";
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "Refill time unknown";
+  const when = new Date(at).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const left = at - Date.now();
+  if (left <= 0) return `Refill due · ${when}`;
+  return `Refills ${when} · in ${dur(left)}`;
+}
+
+function renderTokenHome() {
+  const el = $("#tokenHome");
+  const notices = S.tokens?.notices || [];
+  if (!notices.length) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="head"><h2>Token refill</h2><span class="muted">High usage, or weekly room still left</span></div>
+    <div class="token-home-grid">${notices.map((n) => {
+      const left = Math.max(0, n.percentLeft ?? (100 - n.percent));
+      const used = Math.min(100, Math.max(0, n.percent || 0));
+      const tone = n.kind === "refill" && (n.severity === "critical" || used >= 90) ? "critical" : n.kind === "refill" ? "warning" : "";
+      const value = n.kind === "weekly" ? `${left.toFixed(left >= 10 ? 0 : 1)}% left` : used >= 100 ? "Limit reached" : `${Math.round(used)}% used`;
+      const detail = n.kind === "weekly"
+        ? `${esc(n.label)} · ${Math.round(used)}% used`
+        : `${esc(n.label)} · ${left.toFixed(1)}% left`;
+      return `<article class="tile token-notice ${tone}">
+        <div class="label"><span class="dot" style="background:${appColor(n.app)}"></span>${esc(n.appName)} · ${esc(n.plan)}</div>
+        <div class="value">${esc(value)}</div>
+        <div class="meter" title="${esc(n.label)}"><span style="width:${used}%"></span></div>
+        <div class="sub">${detail}</div>
+        <div class="sub refill">${esc(refillWhen(n.resetsAt))}</div>
+      </article>`;
+    }).join("")}</div>`;
+}
+
 function renderTokens() {
   const t = S.tokens;
   if (!t) return;
+  renderTokenHome();
   $("#tokCount").textContent = (t.agents || []).length || "";
   $("#planLimits").innerHTML = (t.plans || []).map((p) => {
     const worst = [...(p.bars || [])].sort((a, b) => b.percent - a.percent)[0];
@@ -787,6 +829,7 @@ document.querySelector(".tabs").addEventListener("click", (e) => {
   if (S.tab === "tokens") renderTokens();
 });
 ["#hSearch", "#hShowResumed"].forEach((x) => $(x).addEventListener("input", () => S.hib && renderHistory()));
+$("#tokenHome").addEventListener("click", () => document.querySelector('.tabs button[data-tab="tokens"]').click());
 if (location.hash === "#history" || location.hash === "#tokens") setTimeout(() => document.querySelector(`.tabs button[data-tab="${location.hash.slice(1)}"]`).click());
 
 // ---------------------------------------------------------------- tooltip
