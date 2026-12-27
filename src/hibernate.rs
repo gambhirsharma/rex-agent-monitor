@@ -6,7 +6,7 @@ use crate::util::{base36, js_number, js_string, local_time_string, now_ms, parse
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -49,7 +49,7 @@ pub struct HistoryEntry {
     pub mem_kb: i64,
     pub proc_count: i64,
     pub resume_cmd: Vec<String>,
-    pub trigger: String, // auto | manual
+    pub trigger: String, // auto | manual | stop | kill | block | exit
     pub status: String,  // hibernated | resumed
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub resumed_at: Option<f64>,
@@ -630,6 +630,263 @@ pub fn resolve_session(a: &Agent) -> Option<SessionInfo> {
     }
 }
 
+fn kiroish(app: &str) -> bool {
+    matches!(app, "kiro" | "kiro-cli" | "q")
+}
+
+fn cwd_matches(agent: &str, session: &str) -> bool {
+    !session.is_empty() && (agent == session || agent.starts_with(session) || session.starts_with(agent))
+}
+
+fn json_title(v: &Value) -> Option<String> {
+    ["title", "name", "label"]
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+}
+
+/// Newest Kiro session in this folder. Used for History titles and Resume;
+/// auto-close still requires a Claude Code or opencode session.
+fn kiro_session(a: &Agent) -> Option<SessionInfo> {
+    let root = home().join(".kiro/sessions");
+    let mut best: Option<(String, String, f64)> = None; // id, title, updated
+    let consider = |id: String, title: String, cwd: &str, updated: f64, best: &mut Option<(String, String, f64)>| {
+        if id.is_empty() || !cwd_matches(&a.cwd, cwd) {
+            return;
+        }
+        if best.as_ref().is_none_or(|(_, _, prev)| updated >= *prev) {
+            *best = Some((id, title, updated));
+        }
+    };
+    if let Ok(entries) = fs::read_dir(root.join("cli")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(txt) = fs::read_to_string(&path) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
+            let id = v.get("session_id").and_then(Value::as_str).unwrap_or("").to_string();
+            let cwd = v.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let updated = v.get("updated_at").and_then(Value::as_str).and_then(parse_iso_ms).unwrap_or(0.0);
+            let title = json_title(&v).unwrap_or_default();
+            consider(id, title, cwd, updated, &mut best);
+        }
+    }
+    if let Ok(workspaces) = fs::read_dir(&root) {
+        for workspace in workspaces.flatten() {
+            let dir = workspace.path();
+            if !dir.is_dir() || dir.file_name().and_then(|n| n.to_str()) == Some("cli") {
+                continue;
+            }
+            let Ok(sessions) = fs::read_dir(&dir) else { continue };
+            for session in sessions.flatten() {
+                let path = session.path().join("session.json");
+                let Ok(txt) = fs::read_to_string(&path) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
+                let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let cwd = v
+                    .get("workspacePaths")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .or_else(|| v.get("rootPaths").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str))
+                    .unwrap_or("");
+                let updated = v.get("lastModifiedAt").and_then(Value::as_str).and_then(parse_iso_ms).unwrap_or(0.0);
+                let title = json_title(&v).unwrap_or_default();
+                consider(id, title, cwd, updated, &mut best);
+            }
+        }
+    }
+    let (id, stored_title, updated) = best?;
+    let title = if !stored_title.is_empty() {
+        stored_title
+    } else {
+        rex_title(a)
+            .filter(|t| !t.is_empty())
+            .map(|t| t.strip_prefix("kiro: ").unwrap_or(t).to_string())
+            .unwrap_or_else(|| "Kiro session".into())
+    };
+    Some(SessionInfo {
+        resume_cmd: vec!["kiro-cli".into(), "--resume-id".into(), id.clone()],
+        session_id: id,
+        title,
+        status: "unknown",
+        last_active_at: if updated > 0.0 { updated } else { a.started_at },
+    })
+}
+
+fn history_lookup(a: &Agent) -> Option<SessionInfo> {
+    resolve_session(a).or_else(|| kiroish(&a.app).then(|| kiro_session(a)).flatten())
+}
+
+fn fallback_session(a: &Agent) -> SessionInfo {
+    let title = history_lookup(a)
+        .map(|s| s.title)
+        .filter(|t| !t.is_empty())
+        .or_else(|| a.rex.as_ref().map(|r| r.block.title.clone()).filter(|t| !t.is_empty()))
+        .unwrap_or_else(|| a.app_name.clone());
+    let last = a
+        .rex
+        .as_ref()
+        .and_then(|r| r.block.app_updated_at.as_deref())
+        .and_then(parse_iso_ms)
+        .filter(|t| *t > 0.0)
+        .unwrap_or(a.started_at);
+    SessionInfo {
+        session_id: String::new(),
+        title,
+        status: "unknown",
+        last_active_at: last,
+        resume_cmd: vec![],
+    }
+}
+
+fn history_info(a: &Agent, prev: Option<&SessionInfo>) -> SessionInfo {
+    history_lookup(a).or_else(|| prev.cloned()).unwrap_or_else(|| fallback_session(a))
+}
+
+fn helper_cmd(cmd: &str) -> bool {
+    let c = cmd.to_ascii_lowercase();
+    c.contains(" usage")
+        || c.ends_with(" usage")
+        || c.contains("/usage")
+        || c.contains(" acp")
+        || c.contains(" --help")
+        || c.contains(" --version")
+        || c.contains("opencode api")
+        || c.contains("grok usage")
+}
+
+fn tracked_run(a: &Agent) -> bool {
+    a.kind != "service" && a.kind != "runtime" && !helper_cmd(&a.cmd)
+}
+
+#[derive(Clone)]
+struct LiveMemo {
+    agent: Agent,
+    session: SessionInfo,
+}
+
+fn live_memo() -> MutexGuard<'static, HashMap<String, LiveMemo>> {
+    static M: OnceLock<Mutex<HashMap<String, LiveMemo>>> = OnceLock::new();
+    M.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn recorded_keys() -> MutexGuard<'static, HashSet<String>> {
+    static R: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    R.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn mark_recorded(key: &str) {
+    recorded_keys().insert(key.to_string());
+}
+
+fn already_recorded(key: &str) -> bool {
+    recorded_keys().contains(key)
+}
+
+fn trigger_verb(trigger: &str) -> &'static str {
+    match trigger {
+        "auto" => "Auto-closed",
+        "manual" => "Closed",
+        "kill" => "Force-killed",
+        "block" => "Closed with its Rex block",
+        "exit" => "Stopped",
+        _ => "Stopped",
+    }
+}
+
+fn make_entry(a: &Agent, s: &SessionInfo, trigger: &str) -> HistoryEntry {
+    let where_label = agent_where(a);
+    HistoryEntry {
+        id: new_id(),
+        app: a.app.clone(),
+        app_name: a.app_name.clone(),
+        session_id: s.session_id.clone(),
+        title: s.title.clone(),
+        cwd: a.cwd.clone(),
+        rex_session_id: a.rex.as_ref().map(|r| r.block.session_id.clone()),
+        rex_session_label: a.rex.as_ref().map(|r| r.block.session_label.clone()),
+        rex_window_index: a.rex.as_ref().map(|r| r.block.window_index),
+        started_at: a.started_at,
+        last_active_at: s.last_active_at,
+        hibernated_at: now_ms(),
+        mem_kb: a.pss_kb,
+        proc_count: a.proc_count as i64,
+        resume_cmd: s.resume_cmd.clone(),
+        trigger: trigger.into(),
+        status: "hibernated".into(),
+        resumed_at: None,
+        pid: Some(a.pid),
+        where_label: Some(where_label),
+        rex_block_id: a.rex.as_ref().map(|r| r.block.block_id.clone()),
+        rex_block_title: a.rex.as_ref().map(|r| r.block.title.clone()).filter(|t| !t.is_empty()),
+        rex_window_label: a.rex.as_ref().map(|r| r.block.window_label.clone()).filter(|t| !t.is_empty()),
+        host: a.host.clone(),
+        block_closed: None,
+    }
+}
+
+fn save_run(a: &Agent, s: &SessionInfo, trigger: &str) -> Option<HistoryEntry> {
+    if !tracked_run(a) || already_recorded(&a.key) {
+        return None;
+    }
+    mark_recorded(&a.key);
+    let entry = make_entry(a, s, trigger);
+    {
+        let mut st = store();
+        st.history.insert(0, entry.clone());
+        save_history_entry(&entry);
+    }
+    let where_label = entry.where_label.clone().unwrap_or_default();
+    say_event(LogLine {
+        at: now_ms(),
+        text: format!(
+            "{} {} \"{}\" ({where_label}), freed about {} MB",
+            trigger_verb(trigger),
+            a.app_name,
+            s.title,
+            (a.pss_kb as f64 / 1024.0).round()
+        ),
+        kind: Some(if trigger == "auto" { "auto-close".into() } else { trigger.into() }),
+        title: Some(s.title.clone()),
+        app_name: Some(a.app_name.clone()),
+        cwd: Some(a.cwd.clone()),
+        where_label: Some(where_label),
+        history_id: Some(entry.id.clone()),
+    });
+    Some(entry)
+}
+
+/// Remember live agents and write History for any that disappeared
+/// (cancelled in T3, Ctrl-C, `/exit`, or a Stop that raced the sampler).
+pub fn observe_agents(agents: &[Agent]) {
+    let live: HashSet<String> = agents.iter().map(|a| a.key.clone()).collect();
+    let gone: Vec<LiveMemo> = {
+        let mut memo = live_memo();
+        for a in agents.iter().filter(|a| tracked_run(a)) {
+            let prev = memo.get(&a.key).map(|m| m.session.clone());
+            memo.insert(a.key.clone(), LiveMemo { agent: a.clone(), session: history_info(a, prev.as_ref()) });
+        }
+        let keys: Vec<String> = memo.keys().filter(|k| !live.contains(*k)).cloned().collect();
+        keys.into_iter().filter_map(|k| memo.remove(&k)).collect()
+    };
+    for m in gone {
+        let _ = save_run(&m.agent, &m.session, "exit");
+        recorded_keys().remove(&m.agent.key);
+    }
+}
+
+/// Record a History entry for a manual Stop, Force kill, or Rex block close.
+pub fn record_stop(a: &Agent, trigger: &str) {
+    if !tracked_run(a) {
+        return;
+    }
+    let prev = live_memo().get(&a.key).map(|m| m.session.clone());
+    let session = history_info(a, prev.as_ref());
+    let _ = save_run(a, &session, trigger);
+}
+
 // ------------------------------------------------------------------ eligibility
 
 #[derive(Serialize, Clone, Debug)]
@@ -729,6 +986,9 @@ pub fn hibernate(a: &Agent, trigger: &str, deps: &dyn Deps) -> Result<HistoryEnt
 }
 
 fn do_hibernate(a: &Agent, s: &SessionInfo, trigger: &str, deps: &dyn Deps) -> Result<HistoryEntry, String> {
+    if already_recorded(&a.key) {
+        return Err("already closing".into());
+    }
     // 1. Record first, so the history survives even if closing goes wrong.
     let where_label = agent_where(a);
     let mut entry = HistoryEntry {
@@ -759,6 +1019,7 @@ fn do_hibernate(a: &Agent, s: &SessionInfo, trigger: &str, deps: &dyn Deps) -> R
         block_closed: None,
     };
     {
+        mark_recorded(&a.key);
         let mut st = store();
         // Keep every close. A later resume updates this row; closing again adds a new one.
         st.history.insert(0, entry.clone());
@@ -841,6 +1102,9 @@ fn do_hibernate(a: &Agent, s: &SessionInfo, trigger: &str, deps: &dyn Deps) -> R
 
 pub fn resume(id: &str) -> Result<(HistoryEntry, Option<String>), String> {
     let entry = load_history(&db()).into_iter().find(|h| h.id == id).ok_or("No such history entry")?;
+    if entry.resume_cmd.is_empty() {
+        return Err("This History entry has no resume command.".into());
+    }
     if !Path::new(&entry.cwd).exists() {
         return Err(format!("The folder {} no longer exists", entry.cwd));
     }
@@ -1090,5 +1354,42 @@ mod tests {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("db-wal"));
         let _ = fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn cwd_match_and_stop_entry_without_session() {
+        assert!(cwd_matches("/home/u/proj", "/home/u/proj"));
+        assert!(cwd_matches("/home/u/proj/src", "/home/u/proj"));
+        assert!(!cwd_matches("/home/u/other", "/home/u/proj"));
+        let mut a = agent();
+        a.app_name = "Kiro CLI".into();
+        a.cwd = "/tmp".into();
+        a.pss_kb = 2048;
+        let s = fallback_session(&a);
+        assert!(s.resume_cmd.is_empty());
+        assert_eq!(s.title, "Kiro CLI");
+        let e = make_entry(&a, &s, "stop");
+        assert_eq!(e.trigger, "stop");
+        assert_eq!(e.status, "hibernated");
+        assert_eq!(e.pid, Some(1));
+        assert!(e.resume_cmd.is_empty());
+        assert_eq!(trigger_verb("exit"), "Stopped");
+        assert_eq!(trigger_verb("kill"), "Force-killed");
+    }
+
+    #[test]
+    fn service_and_runtime_are_not_history_runs() {
+        let mut a = agent();
+        a.kind = "service";
+        assert!(!tracked_run(&a));
+        a.kind = "runtime";
+        assert!(!tracked_run(&a));
+        a.kind = "agent";
+        a.cmd = "kiro-cli".into();
+        assert!(tracked_run(&a));
+        a.cmd = "agy usage --json".into();
+        assert!(!tracked_run(&a));
+        a.cmd = "kiro-cli acp --agent-engine=v3".into();
+        assert!(!tracked_run(&a));
     }
 }

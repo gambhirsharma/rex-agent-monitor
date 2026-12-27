@@ -4,44 +4,135 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const H = { "content-type": "application/json", "x-rex-agents": "1" };
 
 // Fixed app -> categorical slot (color follows the app, never its rank).
-const APP_SLOT = { "claude-code": 1, opencode: 2, codex: 3, grok: 4, gemini: 5, aider: 6, "t3-code": 7, "cursor-agent": 8, goose: 6, amp: 8 };
+const APP_SLOT = { "claude-code": 2, opencode: 1, codex: 3, grok: 4, gemini: 5, aider: 6, "t3-code": 3, "cursor-agent": 8, goose: 6, amp: 8, copilot: 6, antigravity: 5, kiro: 7, "kiro-cli": 7 };
 const appColor = (app) => `var(--s${APP_SLOT[app] ?? 8})`;
-const SELF_C = "#d7ecff"; // agent process itself (light step)
-const KIDS_C = "#3d8adf"; // child processes (dark step)
+// The agent's own logo from logos.js; an app without one gets two letters.
+const mark = (app) => (Object.hasOwn(LOGOS, app) ? `<img class="brand" src="${LOGOS[app]}" alt="">` : esc(String(app || "?").slice(0, 1).toUpperCase() + String(app || "").slice(1, 2)));
+// Small version for chips and names; falls back to the app's color dot.
+const badge = (app) => (Object.hasOwn(LOGOS, app) ? mark(app) : swatch(appColor(app)));
+const avatar = (app, cls = "") => `<span class="ava ${cls}" aria-hidden="true">${mark(app)}</span>`;
 const LVL_IC = { info: "ℹ", warning: "⚠", serious: "▲", critical: "⛔" };
+const STATES = { all: "All", working: "Working", idle: "Idle" };
 
-const S = { snap: null, paused: false, sel: null, detail: null, appFilter: new Set(), peek: null, peekKey: null, hib: null, tokens: null, hibCfgJson: "", tab: "live" };
+const S = {
+  snap: null, paused: false, sel: null, detail: null, peek: null, peekKey: null, hib: null, tokens: null, tab: "live", busy: {},
+  appFilter: new Set(), state: "all", metric: "mem", hl: null, order: [],
+  tokSort: "total", hApp: null, hOpen: new Set(),
+};
 
 // ---------------------------------------------------------------- format
-const fmtKb = (kb) => (kb >= 1048576 ? `${(kb / 1048576).toFixed(2)} GB` : kb >= 1024 ? `${Math.round(kb / 1024)} MB` : `${Math.round(kb)} KB`);
-const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : `${Math.round(n || 0)}`);
+const fmtKb = (kb) => (kb >= 1048576 ? `${(kb / 1048576).toFixed(1)} GB` : kb >= 1024 ? `${Math.round(kb / 1024)} MB` : `${Math.round(kb)} KB`);
+const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : `${Math.round(n || 0)}`);
 const fmtPct = (p) => (p >= 10 ? Math.round(p) : p.toFixed(1)) + "%";
 const dur = (ms) => {
-  const s = Math.max(0, ms / 1000);
-  if (s < 60) return `${Math.round(s)}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`;
-  return `${Math.floor(s / 86400)}d ${Math.round((s % 86400) / 3600)}h`;
+  // Round once at the smallest unit shown, so 6d 23h 59m never prints as "6d 24h".
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}`;
+  const h = Math.round(m / 60);
+  return `${Math.floor(h / 24)}d${h % 24 ? ` ${h % 24}h` : ""}`;
 };
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const idleMs = (a) => (a.rex?.appState && a.rex.appState !== "working" && a.rex.appUpdatedAt ? Date.now() - Date.parse(a.rex.appUpdatedAt) : 0);
 const narrowScreen = () => window.matchMedia("(max-width: 720px)").matches;
-const chartWidth = (el, pad, fallback) => Math.max(240, Math.round((el?.clientWidth || fallback) - pad));
+const canHover = window.matchMedia("(hover: hover)");
+const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 const isService = (a) => a.kind === "service";
-const where = (a) => a.host || (a.rex ? `${a.rex.sessionLabel} › W${a.rex.windowIndex}` : isService(a) ? "background service" : "outside Rex");
+const stateOf = (a) => (isService(a) ? "service" : !a.rex?.appState ? "unknown" : a.rex.appState === "working" ? "working" : "idle");
+const where = (a) => a.host || (a.rex ? `${a.rex.sessionLabel} › W${a.rex.windowIndex}` : isService(a) ? "Background service" : "Outside Rex");
 const shortPath = (p) => (p || "").replace(/^\/home\/[^/]+/, "~");
+const folder = (p) => shortPath(p).replace(/^~$/, "").split("/").pop();
+const unique = (list) => [...new Set(list.filter(Boolean))];
+// What the agent is doing beats which program it is; fall back to the app name.
+// A block title that's only a shell prompt ("user@host:~/dir") says neither.
+const notPrompt = (t) => (/^\S+@\S+:/.test(t || "") ? "" : t);
+const titleOf = (a) => notPrompt(a.plan?.title) || a.rex?.appMsg || notPrompt(a.rex?.title?.replace(/^[^\w~/]+\s*/, "")) || a.appName;
+// Tooltip content travels as an attribute; `html` must already have its data escaped.
+const tip = (html) => `data-tip="${esc(html)}"`;
+const swatch = (color) => `<i class="dot" style="background:${color}"></i>`;
+
+// ---------------------------------------------------------------- DOM patching
+// Update the page in place rather than replacing it, so hover, focus and CSS
+// transitions survive each poll. Siblings are matched by data-key, else by position.
+function morph(el, html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  patch(el, t.content);
+}
+const keyOf = (n) => n.dataset?.key;
+function patch(from, to) {
+  const next = [...to.childNodes];
+  const wanted = new Set(next.map(keyOf).filter(Boolean));
+  const keyed = new Map();
+  for (const c of [...from.children]) {
+    if (!keyOf(c)) continue;
+    if (wanted.has(keyOf(c))) keyed.set(keyOf(c), c);
+    else c.remove();
+  }
+  let cur = from.firstChild;
+  for (const n of next) {
+    const m = keyOf(n) ? keyed.get(keyOf(n)) : cur && !keyOf(cur) ? cur : null;
+    if (!m || m.nodeName !== n.nodeName) { from.insertBefore(n, cur); continue; }
+    if (m === cur) cur = cur.nextSibling;
+    else from.insertBefore(m, cur);
+    sync(m, n);
+  }
+  while (cur) { const x = cur.nextSibling; cur.remove(); cur = x; }
+}
+function sync(a, b) {
+  if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+  if (a.hasAttribute("data-keep")) return;
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name) && !(name === "open" && a.nodeName === "DETAILS")) a.removeAttribute(name);
+  if (a.nodeName === "INPUT") {
+    if (a.type === "checkbox") a.checked = b.hasAttribute("checked");
+    else if (a !== document.activeElement) a.value = b.getAttribute("value") ?? "";
+  }
+  patch(a, b);
+}
+// Same, but keyed children glide to their new position when the order changes.
+function morphList(el, html) {
+  const top = new Map([...el.children].map((c) => [c, c.offsetTop]));
+  morph(el, html);
+  if (calm.matches) return;
+  for (const c of el.children) {
+    const d = top.has(c) ? top.get(c) - c.offsetTop : 0;
+    if (d) c.animate([{ transform: `translateY(${d}px)` }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+  }
+}
 
 // ---------------------------------------------------------------- data
+async function getJson(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+  return r.json();
+}
+
+// Secondary panels load independently: if a plan probe or the History query is
+// slow, the live view still renders and stays interactive.
+async function refreshAux(path, key) {
+  if (S.busy[key]) return;
+  S.busy[key] = true;
+  try {
+    S[key] = await getJson(path);
+    if (key === "hib") renderHib();
+    else { renderLimits(); renderTokens(); }
+  } catch (_) {
+    // Keep showing the last good data; the next poll retries.
+  } finally {
+    S.busy[key] = false;
+  }
+}
+
 async function poll() {
-  if (!S.paused) {
+  if (!S.paused && !S.busy.snap) {
+    S.busy.snap = true;
     try {
-      const r = await fetch("/api/snapshot");
-      const [snap, hib, tokens] = await Promise.all([r.json(), fetch("/api/hibernate").then((x) => x.json()), fetch("/api/tokens").then((x) => x.json())]);
-      S.snap = snap;
-      S.hib = hib;
-      S.tokens = tokens;
+      S.snap = await getJson("/api/snapshot");
+      setLive("live");
       render();
-      renderHib();
-      renderTokens();
       // Deep links: #agent=<pid>:<starttime>, or #block=<rex block id> (from the Rex palette).
       let m = !S.sel && !poll.didHash && location.hash.match(/^#agent=(\d+:\d+)$/);
       const b = !S.sel && !poll.didHash && location.hash.match(/^#block=(.+)$/);
@@ -52,292 +143,329 @@ async function poll() {
       poll.didHash = true;
       if (m && S.snap.agents.some((a) => a.key === m[1])) openDrawer(m[1]);
       else if (S.sel) await loadDetail();
+      refreshAux("/api/hibernate", "hib");
+      refreshAux("/api/tokens", "tokens");
     } catch (e) {
-      $("#updated").textContent = narrowScreen() ? "Offline" : "Can't reach the monitor server";
+      setLive("offline");
+    } finally {
+      S.busy.snap = false;
     }
   }
   setTimeout(poll, 2000);
 }
 
 async function loadDetail() {
-  const r = await fetch(`/api/agent/${S.sel}`);
-  if (!r.ok) {
-    S.detail = null;
-    $("#dBody").innerHTML = `<p class="muted">This agent has exited.</p>`;
-    return;
-  }
-  S.detail = await r.json();
-  renderDrawer();
+  const key = S.sel;
+  const r = await fetch(`/api/agent/${key}`);
+  const detail = r.ok ? await r.json() : null;
+  if (S.sel !== key) return; // another agent was opened meanwhile
+  S.detail = detail;
+  if (detail) renderDrawer();
+  else morph($("#dBody"), `<p class="empty">This agent has exited. If it had a conversation, it's in History.</p>`);
+}
+
+function setLive(state) {
+  if (S.paused) state = "paused";
+  const b = $("#pauseBtn"), rex = S.snap?.rex;
+  b.dataset.state = state;
+  $("#pauseText").textContent = { live: "Live", paused: "Paused", offline: "Offline" }[state];
+  b.setAttribute("aria-label", state === "paused" ? "Resume live updates" : "Pause live updates");
+  b.dataset.tip = [
+    state === "offline" ? "Can't reach the monitor server. Retrying." : state === "paused" ? "Click to resume" : "Click to pause",
+    S.snap && `Updated ${esc(new Date(S.snap.at).toLocaleTimeString())}`,
+    rex && (rex.ok ? `Rex connected, ${rex.blocks} blocks` : `Rex unavailable. ${esc(rex.error || "")}`),
+  ].filter(Boolean).join("<br>");
 }
 
 // ---------------------------------------------------------------- charts
-function donut(segs, center, sub) {
-  const total = segs.reduce((s, x) => s + x.value, 0) || 1;
-  const r = 46, c = 2 * Math.PI * r;
-  let offset = 0;
-  const rings = segs.map((seg) => {
-    const len = (seg.value / total) * c;
-    const el = `<circle cx="74" cy="74" r="${r}" fill="none" stroke="${seg.color}" stroke-width="16" stroke-dasharray="${len.toFixed(2)} ${(c - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 74 74)"></circle>`;
-    offset += len;
-    return el;
-  }).join("");
-  return `<svg viewBox="0 0 148 148" role="img" aria-label="${esc(center)}">
-    <circle cx="74" cy="74" r="${r}" fill="none" stroke="var(--surface-3)" stroke-width="16"></circle>
-    ${rings}
-    <text x="74" y="72" text-anchor="middle" fill="var(--text-primary)" font-size="15" font-weight="650">${esc(center)}</text>
-    <text x="74" y="90" text-anchor="middle" fill="var(--text-secondary)" font-size="10">${esc(sub)}</text>
-  </svg>`;
+// Nested rings, one per limit; the arc is what's left, so it drains like a battery.
+function rings(bars, center) {
+  const list = bars.slice(0, 3);
+  return `<svg class="rings" viewBox="0 0 92 92" aria-hidden="true">${list.map((b, i) => {
+    const r = 41 - i * 8, c = 2 * Math.PI * r;
+    return `<g class="${toneOf(b)}"><circle class="track" cx="46" cy="46" r="${r}"/><circle class="val" cx="46" cy="46" r="${r}" style="--len:${c.toFixed(1)};stroke-dashoffset:${(c * (1 - leftOf(b) / 100)).toFixed(1)}" ${leftOf(b) <= 0 ? 'visibility="hidden"' : ""}/></g>`;
+  }).join("")}<text x="46" y="50.5" text-anchor="middle">${center}</text></svg>`;
 }
 
-function ring(percent, tone) {
-  const p = Math.min(100, Math.max(0, percent || 0));
-  const c = 2 * Math.PI * 42;
-  return `<svg class="ring ${tone || ""}" viewBox="0 0 108 108" role="img" aria-label="${Math.round(p)} percent used">
-    <circle class="track" cx="54" cy="54" r="42"></circle>
-    <circle class="val" cx="54" cy="54" r="42" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - p / 100)).toFixed(2)}"></circle>
-    <text x="54" y="58" text-anchor="middle">${Math.round(p)}%</text>
-  </svg>`;
-}
-
-function hbars(items, fmt) {
-  const max = Math.max(...items.map((x) => x.value), 1);
-  if (!items.length) return `<p class="muted">Nothing to chart yet.</p>`;
-  return `<div class="hbars">${items.map((it) => `
-    <button class="hbar" ${it.key ? `data-key="${esc(it.key)}"` : ""} title="${esc(it.title || it.label)}">
-      <span class="hbar-label">${esc(it.label)}</span>
-      <span class="hbar-track">${(it.parts || [{ value: it.value, color: it.color }]).map((p) => `<span style="width:${(p.value / max) * 100}%;background:${p.color}"></span>`).join("")}</span>
-      <span class="hbar-val">${fmt(it.value)}</span>
-    </button>`).join("")}</div>`;
-}
-
+// Every sample shares one timestamp across agents, so agents that just started
+// add to the total from then on instead of shortening the whole chart.
 function combinedHistory(agents) {
-  const series = agents.map((a) => a.history || []).filter((h) => h.length > 1);
-  if (!series.length) return [];
-  const n = Math.min(...series.map((h) => h.length));
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const pts = series.map((h) => h[h.length - n + i]);
-    out.push({ t: pts[0].t, mem: pts.reduce((s, p) => s + p.mem, 0), cpu: pts.reduce((s, p) => s + (p.cpu || 0), 0) });
+  const at = new Map();
+  for (const a of agents) for (const p of a.history || []) {
+    const x = at.get(p.t) || { t: p.t, mem: 0, cpu: 0 };
+    x.mem += p.mem;
+    x.cpu += p.cpu || 0;
+    at.set(p.t, x);
   }
-  return out;
+  return [...at.values()].sort((a, b) => a.t - b.t);
 }
 
-function bindChartHover(root, hist) {
-  const ch = root?.querySelector(".chart");
-  if (!ch || !hist || hist.length < 2) return;
-  const svg = ch.querySelector("svg"), xh = ch.querySelector(".xhair");
-  const L = +ch.dataset.l, R = +ch.dataset.r, W = +ch.dataset.w;
-  svg.addEventListener("mousemove", (e) => {
+function niceMax(v, metric) {
+  const unit = metric === "cpu" ? 1 : v > 1048576 ? 1048576 : 1024;
+  const x = Math.max(v / unit, metric === "cpu" ? 10 : 1), p = 10 ** Math.floor(Math.log10(x));
+  return [1, 2, 3, 4, 5, 6, 8, 10].find((m) => m * p >= x) * p * unit;
+}
+
+const fmtMetric = (v, metric) => (metric === "cpu" ? fmtPct(v) : fmtKb(v));
+
+function trend(hist, metric, width, height) {
+  if (!hist || hist.length < 2) return `<div class="trend" style="height:${height}px"><p class="empty">Collecting samples…</p></div>`;
+  // Use the real pixel width so axis text is never stretched.
+  const W = Math.max(240, Math.round(width)), L = 52, R = 8, T = 8, B = 20;
+  const max = niceMax(Math.max(...hist.map((p) => p[metric])), metric);
+  const t0 = hist[0].t, t1 = hist[hist.length - 1].t;
+  const x = (t) => L + ((t - t0) / Math.max(t1 - t0, 1)) * (W - L - R);
+  const y = (v) => T + (1 - v / max) * (height - T - B);
+  const label = (v) => (metric === "cpu" ? `${v}%` : v === 0 ? "0" : fmtKb(v));
+  const path = hist.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p[metric]).toFixed(1)}`).join("");
+  const last = hist[hist.length - 1];
+  const name = metric === "cpu" ? "CPU" : "Memory";
+  return `<div class="trend"><svg viewBox="0 0 ${W} ${height}" style="height:${height}px" role="img" aria-label="${name} over the last ${dur(t1 - t0)}, now ${fmtMetric(last[metric], metric)}">
+    <g class="axis">${[0, max / 2, max].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${label(v)}</text>`).join("")}
+      <text x="${L}" y="${height - 3}">${dur(t1 - t0)} ago</text><text x="${W - R}" y="${height - 3}" text-anchor="end">now</text></g>
+    <path class="area" d="${path}L${x(t1)},${y(0)}L${L},${y(0)}Z"/>
+    <path class="line" d="${path}"/>
+    <g class="xhair" data-keep visibility="hidden"><line y1="${T}" y2="${height - B}"/><circle r="4.5"/></g>
+  </svg></div>`;
+}
+
+function bindTrend(root, hist, metric) {
+  const svg = root.querySelector(".trend svg");
+  if (!svg || hist.length < 2) return;
+  const xh = svg.querySelector(".xhair"), W = svg.viewBox.baseVal.width, Hh = svg.viewBox.baseVal.height;
+  const t0 = hist[0].t, t1 = hist[hist.length - 1].t, max = niceMax(Math.max(...hist.map((p) => p[metric])), metric);
+  // Handler properties, not listeners: this runs again on every render.
+  svg.onpointermove = (e) => {
     const rect = svg.getBoundingClientRect();
-    const vx = ((e.clientX - rect.left) / rect.width) * W;
-    const f = Math.min(1, Math.max(0, (vx - L) / (W - L - R)));
-    const t = hist[0].t + f * (hist[hist.length - 1].t - hist[0].t);
-    let best = hist[0];
-    for (const p of hist) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
-    const px = L + ((best.t - hist[0].t) / Math.max(hist[hist.length - 1].t - hist[0].t, 1)) * (W - L - R);
-    xh.setAttribute("x1", px); xh.setAttribute("x2", px); xh.setAttribute("visibility", "visible");
-    showTip(e, `${new Date(best.t).toLocaleTimeString()}<br><b>${fmtKb(best.mem)}</b> · CPU ${fmtPct(best.cpu)}`);
-  });
-  svg.addEventListener("mouseleave", () => { xh.setAttribute("visibility", "hidden"); hideTip(); });
+    const f = Math.min(1, Math.max(0, (((e.clientX - rect.left) / rect.width) * W - 52) / (W - 60)));
+    const t = t0 + f * (t1 - t0);
+    const p = hist.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+    const px = 52 + ((p.t - t0) / Math.max(t1 - t0, 1)) * (W - 60);
+    xh.querySelector("line").setAttribute("x1", px);
+    xh.querySelector("line").setAttribute("x2", px);
+    xh.querySelector("circle").setAttribute("cx", px);
+    xh.querySelector("circle").setAttribute("cy", 8 + (1 - p[metric] / max) * (Hh - 28));
+    xh.setAttribute("visibility", "visible");
+    showTip(e, `<b>${fmtMetric(p[metric], metric)}</b><br>${esc(new Date(p.t).toLocaleTimeString())}`);
+  };
+  svg.onpointerleave = () => { xh.setAttribute("visibility", "hidden"); hideTip(); };
 }
 
-// ---------------------------------------------------------------- render: top
+function sparkline(hist, color, w = 96, h = 28) {
+  if (!hist || hist.length < 2) return `<svg class="spark" width="${w}" height="${h}"></svg>`;
+  const vals = hist.map((p) => p.mem);
+  const min = Math.min(...vals), max = Math.max(...vals);
+  const span = Math.max(max - min, max * 0.15, 10240); // don't amplify a few MB of noise into a cliff
+  const pts = vals.map((v, i) => `${((i / (vals.length - 1)) * (w - 10) + 4).toFixed(1)},${(h - 5 - ((v - min) / span) * (h - 10)).toFixed(1)}`);
+  const [cx, cy] = pts[pts.length - 1].split(",");
+  return `<svg class="spark" width="${w}" height="${h}" style="color:${color}" aria-hidden="true"><polyline points="${pts.join(" ")}"/><circle cx="${cx}" cy="${cy}" r="3"/></svg>`;
+}
+
+// ---------------------------------------------------------------- live: overview
 function render() {
-  const d = S.snap;
-  const when = new Date(d.at);
-  $("#updated").textContent = narrowScreen()
-    ? when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-    : `Updated ${when.toLocaleTimeString()}`;
-  const chip = $("#rexChip");
-  chip.textContent = d.rex.ok
-    ? (narrowScreen() ? `Rex · ${d.rex.blocks} blocks` : `Rex · ${d.rex.server} · ${d.rex.blocks} blocks`)
-    : `Rex unavailable`;
-  chip.title = d.rex.error || "";
+  const agents = S.snap.agents.filter((a) => !isService(a));
+  $("#liveCount").textContent = agents.length;
+  if (S.tab !== "live") return;
+  renderUsage();
+  renderLimits();
 
-  const sys = d.system;
-  const used = sys.totalKb - sys.availKb;
-  const agents = d.agents.filter((a) => !isService(a));
-  const tracked = d.agents;
-  const agentKb = agents.reduce((s, a) => s + a.pssKb, 0);
-  const trackedKb = tracked.reduce((s, a) => s + a.pssKb, 0);
-  const agentCpu = agents.reduce((s, a) => s + a.cpuPct, 0);
-  const swapUsed = sys.swapTotalKb - sys.swapFreeKb;
-  const working = agents.filter((a) => a.rex?.appState === "working").length;
-  const idle = agents.filter((a) => a.rex?.appState && a.rex.appState !== "working").length;
-  const ramTone = sys.availKb / sys.totalKb < 0.1 ? "critical" : sys.availKb / sys.totalKb < 0.2 ? "warning" : null;
-  const otherUsed = Math.max(0, used - trackedKb);
-  const ramSegs = [
-    { label: "Agents and services", value: trackedKb, color: KIDS_C },
-    { label: "Everything else", value: otherUsed, color: "#6d7580" },
-    { label: "Free", value: sys.availKb, color: "#2c323a" },
-  ];
+  // The overview already shows the total, so skip the server's sentence about it.
+  morph($("#insights"), S.snap.insights
+    .filter((i) => !(i.level === "info" && /together/.test(i.text)))
+    .map((i) => `<div class="insight lvl-${i.level}"><span class="ic" aria-hidden="true">${LVL_IC[i.level]}</span><span>${esc(i.text)}</span>${/have been idle|has been idle/.test(i.text) ? `<button class="link" data-show-idle>Show idle</button>` : ""}</div>`)
+    .join(""));
 
-  renderTokenHome();
+  const count = { all: S.snap.agents.length, working: 0, idle: 0 };
+  for (const a of agents) if (stateOf(a) in count) count[stateOf(a)]++;
+  morph($("#stateFilters"), Object.entries(STATES).map(([k, label]) => `<button data-state="${k}" class="${S.state === k ? "on" : ""}" aria-pressed="${S.state === k}">${label} <span class="count">${count[k]}</span></button>`).join(""));
 
-  $("#tiles").innerHTML = `
-    <div class="tile ram-card">
-      ${donut(ramSegs, fmtKb(sys.availKb), "free")}
-      <div>
-        <div class="label">Machine RAM ${ramTone ? `<span class="flag ${ramTone}">${LVL_IC[ramTone]} low</span>` : ""}</div>
-        <div class="value">${fmtKb(used)} <span class="muted" style="font-size:14px">/ ${fmtKb(sys.totalKb)}</span></div>
-        <div class="legend">${ramSegs.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)} · ${fmtKb(s.value)}</span>`).join("")}</div>
-      </div>
-    </div>
-    <div class="kpis-top">
-      <div class="tile">
-        <div class="label">Agents running</div>
-        <div class="value">${agents.length}</div>
-        <div class="sub">${working} working · ${idle} idle · ${agents.length - working - idle} not reporting</div>
-      </div>
-      <div class="tile">
-        <div class="label">Agents' memory</div>
-        <div class="value">${fmtKb(agentKb)}</div>
-        <div class="sub">${Math.round((agentKb / sys.totalKb) * 100)}% of RAM, fair share</div>
-      </div>
-      <div class="tile">
-        <div class="label">Agents' CPU</div>
-        <div class="value">${fmtPct(agentCpu)}</div>
-        <div class="sub">of ${sys.cpus * 100}% · ${sys.cpus} cores · load ${sys.load1.toFixed(2)}</div>
-      </div>
-      <div class="tile">
-        <div class="label">Swap ${sys.swapTotalKb && swapUsed / sys.swapTotalKb > 0.9 ? `<span class="flag serious">▲ full</span>` : ""}</div>
-        <div class="value">${fmtKb(swapUsed)}</div>
-        <div class="meter"><span style="width:${sys.swapTotalKb ? (swapUsed / sys.swapTotalKb) * 100 : 0}%;background:#8b939e"></span></div>
-        <div class="sub">of ${fmtKb(sys.swapTotalKb)}</div>
-      </div>
-    </div>`;
-
-  $("#insights").innerHTML = d.insights
-    .map((i) => `<div class="insight lvl-${i.level}"><span class="ic" aria-label="${i.level}">${LVL_IC[i.level]}</span><span>${esc(i.text)}</span></div>`)
-    .join("");
-
-  const hist = combinedHistory(tracked);
-  const chartW = chartWidth($("#liveCharts"), narrowScreen() ? 26 : 34, 960);
-  $("#liveCharts").innerHTML = `
-    <div class="chart-card chart-wide">
-      <div class="head"><h2>Tracked memory, last few minutes</h2><span class="muted">${hist.length ? `${fmtKb(hist[hist.length - 1].mem)} now` : "collecting"}</span></div>
-      ${memChart(hist, "liveMemChart", chartW)}
-    </div>`;
-  bindChartHover($("#liveCharts"), hist);
-
-  const apps = [...new Set(d.agents.map((a) => a.app))];
-  $("#appFilters").innerHTML = apps
-    .map((app) => {
-      const a = d.agents.find((x) => x.app === app);
-      const n = d.agents.filter((x) => x.app === app).length;
-      return `<button data-app="${esc(app)}" class="${S.appFilter.has(app) ? "on" : ""}"><span class="dot" style="background:${appColor(app)}"></span>${esc(a.appName)} · ${n}</button>`;
-    })
-    .join("");
+  const apps = new Map(S.snap.agents.map((a) => [a.app, a.appName]));
+  for (const app of S.appFilter) if (!apps.has(app)) S.appFilter.delete(app); // never filter by an app that's gone
+  morph($("#appFilters"), apps.size < 2 ? "" : [...apps].sort((x, y) => x[1].localeCompare(y[1])).map(([app, name]) =>
+    `<button data-key="${esc(app)}" class="chip ${S.appFilter.has(app) ? "on" : ""}" aria-pressed="${S.appFilter.has(app)}">${badge(app)}${esc(name)}</button>`).join(""));
 
   renderRows();
 }
 
+function agentTip(a) {
+  return `<b>${esc(titleOf(a))}</b><br>${esc(unique([a.appName, where(a)]).join(" · "))}<br>${fmtKb(a.pssKb)} · ${fmtPct(a.cpuPct)} CPU`;
+}
+
+function renderUsage() {
+  const el = $("#usage"), sys = S.snap.system, cpu = S.metric === "cpu";
+  // Grouped by app, then age: segments keep their place while sizes change.
+  const list = [...S.snap.agents].sort((a, b) => a.app.localeCompare(b.app) || a.startedAt - b.startedAt);
+  const val = (a) => (cpu ? a.cpuPct : a.pssKb);
+  const sum = list.reduce((s, a) => s + val(a), 0);
+  const total = cpu ? Math.max(sum, 0.01) : sys.totalKb;
+  const other = cpu ? 0 : Math.max(0, sys.totalKb - sys.availKb - sum);
+  const freePct = sys.availKb / sys.totalKb;
+  const tone = cpu ? "" : freePct < 0.1 ? "critical" : freePct < 0.2 ? "warning" : "";
+  const swapUsed = sys.swapTotalKb - sys.swapFreeKb;
+  const width = Math.max(240, el.clientWidth - (narrowScreen() ? 32 : 48));
+
+  const seg = (a) => {
+    const share = val(a) / total;
+    // Logo only, where it fits; the name is in the tooltip.
+    const icon = share * width < 21 ? "" : `<span class="seg-icon">${mark(a.app)}</span>`;
+    return `<button class="seg-part" data-key="${a.key}" style="flex-grow:${(share * 1000).toFixed(2)};background:${appColor(a.app)}" aria-label="${esc(`${titleOf(a)}, ${fmtMetric(val(a), S.metric)}`)}" ${tip(agentTip(a))}>${icon}</button>`;
+  };
+  const rest = (key, kb, label) => (kb > 0 ? `<span class="seg-part ${key}" data-key="${key}" style="flex-grow:${((kb / total) * 1000).toFixed(2)}" ${tip(`<b>${label}</b><br>${fmtKb(kb)}`)}></span>` : "");
+
+  const hist = combinedHistory(S.snap.agents);
+  morph(el, `
+    <div class="usage-head">
+      <div class="big ${tone}" ${tip(cpu ? `Load average ${sys.load1.toFixed(2)}` : `${fmtKb(sys.totalKb - sys.availKb)} in use<br>Swap: ${sys.swapTotalKb ? `${fmtKb(swapUsed)} of ${fmtKb(sys.swapTotalKb)}` : "none"}`)}>
+        <strong>${cpu ? (sum / 100).toFixed(1) : fmtKb(sys.availKb)}</strong>
+        <span>${cpu ? `of ${sys.cpus} CPU cores in use by agents` : `free of ${fmtKb(sys.totalKb)}`}${tone ? ` · ${LVL_IC[tone]} low` : ""}</span>
+      </div>
+      <div class="seg" role="group" aria-label="Measure">
+        <button data-metric="mem" class="${cpu ? "" : "on"}" aria-pressed="${!cpu}">Memory</button>
+        <button data-metric="cpu" class="${cpu ? "on" : ""}" aria-pressed="${cpu}">CPU</button>
+      </div>
+    </div>
+    <div class="seg-bar">${list.filter((a) => val(a) > 0).map(seg).join("")}${rest("other", other, "Everything else")}${cpu ? "" : rest("free", sys.availKb, "Free")}</div>
+    <div class="cap">${cpu ? "100% is one core" : `Agents' memory <b>${fmtKb(sum)}</b>`}</div>
+    ${trend(hist, S.metric, width, 132)}`);
+  bindTrend(el, hist, S.metric);
+  highlight(S.hl);
+}
+
+const leftOf = (b) => Math.min(100, Math.max(0, 100 - (b.percent || 0)));
+const toneOf = (b) => (b.severity === "critical" || b.percent >= 90 ? "critical" : b.severity === "warning" || b.percent >= 75 ? "warning" : "");
+// Rounding must not turn "almost full" into full, or "almost out" into empty.
+const leftText = (b) => { const l = leftOf(b); return `${l > 0 && l < 1 ? "<1" : l > 99 && l < 100 ? 99 : Math.round(l)}%`; };
+function refill(iso) {
+  const at = Date.parse(iso || "");
+  if (!Number.isFinite(at)) return null;
+  return { text: at <= Date.now() ? "Refill due" : `Refills in ${dur(at - Date.now())}`, at: new Date(at).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) };
+}
+// The limit you'd hit first; on a tie, one with a known refill time.
+const tightest = (p) => [...p.bars].sort((a, b) => b.percent - a.percent || !!b.resetsAt - !!a.resetsAt)[0];
+
+function renderLimits() {
+  if (!S.tokens || S.tab !== "live") return;
+  const plans = (S.tokens.plans || []).filter((p) => p.bars?.length);
+  $("#limits").hidden = !plans.length;
+  $("#hero").classList.toggle("solo", !plans.length);
+  morph($("#limits"), `<h2>Limits left</h2><div class="limit-grid">${plans.map((p) => {
+    const b = tightest(p), tone = toneOf(b), r = refill(b.resetsAt);
+    const info = `<b>${esc(unique([p.appName, p.plan]).join(" · "))}</b>${p.bars.map((x) => `<br>${esc(x.label)}: ${leftText(x)} left${refill(x.resetsAt) ? `, ${esc(refill(x.resetsAt).at)}` : ""}`).join("")}`;
+    return `<button class="limit" data-key="${esc(p.app)}" ${tip(info)} aria-label="${esc(`${p.appName}: ${leftText(b)} left of ${b.label}`)}">
+      ${rings(p.bars, leftText(b))}
+      <span class="limit-text"><span class="limit-name">${badge(p.app)}${esc(p.appName)}</span>
+      <span class="limit-sub ${tone}">${leftOf(b) <= 0 ? "⛔ Limit reached<br>" : tone ? `${LVL_IC[tone]} Running low<br>` : ""}${r ? r.text : esc(b.label)}</span></span>
+    </button>`;
+  }).join("")}</div>`);
+}
+
+// Point at an agent in the bar or the list, and it stands out in both.
+function highlight(key) {
+  S.hl = key;
+  const known = key && S.snap?.agents.some((a) => a.key === key);
+  $("#usage .seg-bar")?.classList.toggle("focus", !!known);
+  document.querySelectorAll("#usage .seg-part, #rows .agent").forEach((n) => n.classList.toggle("hl", !!known && n.dataset.key === key));
+}
+
+// ---------------------------------------------------------------- live: list
 function filtered() {
   const q = $("#search").value.trim().toLowerCase();
-  let list = S.snap.agents.filter((a) => {
+  const list = S.snap.agents.filter((a) => {
     if (S.appFilter.size && !S.appFilter.has(a.app)) return false;
-    if ($("#idleOnly").checked && idleMs(a) < 30 * 60_000) return false;
+    if (S.state !== "all" && stateOf(a) !== S.state) return false;
     if (!q) return true;
-    const hay = [a.appName, a.host, a.cwd, a.cmd, a.pid, a.rex?.sessionLabel, a.rex?.title, a.rex?.appMsg, ...a.components.map((c) => c.label)].join(" ").toLowerCase();
+    const hay = [a.appName, a.host, a.cwd, a.cmd, a.pid, a.plan?.title, a.rex?.sessionLabel, a.rex?.title, a.rex?.appMsg, ...a.components.map((c) => c.label)].join(" ").toLowerCase();
     return hay.includes(q);
   });
-  const by = $("#sortBy").value;
-  const f = {
+  const by = {
     mem: (a, b) => b.pssKb - a.pssKb,
     cpu: (a, b) => b.cpuPct - a.cpuPct,
     idle: (a, b) => idleMs(b) - idleMs(a),
     age: (a, b) => a.startedAt - b.startedAt,
     loc: (a, b) => where(a).localeCompare(where(b)),
-  }[by];
-  return list.sort(f);
-}
-
-function sparkline(hist, w = 110, h = 26) {
-  if (!hist || hist.length < 2) return `<svg width="${w}" height="${h}"></svg>`;
-  const vals = hist.map((p) => p.mem);
-  const min = Math.min(...vals), max = Math.max(...vals);
-  const span = Math.max(max - min, max * 0.15, 10240); // don't amplify a few MB of noise into a cliff
-  const pts = vals.map((v, i) => `${((i / (vals.length - 1)) * (w - 4) + 2).toFixed(1)},${(h - 3 - ((v - min) / span) * (h - 6)).toFixed(1)}`);
-  const last = pts[pts.length - 1].split(",");
-  return `<svg width="${w}" height="${h}" class="spark"><polyline points="${pts.join(" ")}" fill="none" stroke="${KIDS_C}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${last[0]}" cy="${last[1]}" r="2.5" fill="${KIDS_C}"/></svg>`;
-}
-
-function stateBadge(a) {
-  if (isService(a)) return `<span class="badge"><span class="ic">◌</span>service</span>`;
-  const st = a.rex?.appState;
-  if (!st) return `<span class="badge"><span class="ic">◌</span>${a.rex ? "no status" : "unknown"}</span>`;
-  const idle = idleMs(a);
-  const label = st === "working" ? "working" : `${st}${idle ? ` · ${dur(idle)}` : ""}`;
-  return `<span class="badge ${st === "working" ? "working" : ""}" title="${esc(a.rex.appMsg || "")}"><span class="ic">${st === "working" ? "●" : "○"}</span>${esc(label)}</span>`;
-}
-
-function planLine(a) {
-  const p = a.plan;
-  if (!p || isService(a)) return "";
-  const dry = S.hib?.config.dryRun ? " (dry run)" : "";
-  if (p.state === "waiting") {
-    const left = p.closesAt - Date.now();
-    return `<div class="plan ${left < 3600_000 ? "soon" : ""}" title="Auto-closes after ${S.hib?.config.idleHours}h idle">☾ auto-close in ${dur(left)}${dry}</div>`;
+  }[$("#sortBy").value];
+  list.sort(by);
+  // Hold the order while the pointer is on the list, so a row never slides
+  // away from under a click.
+  if (canHover.matches && $("#rows").matches(":hover")) {
+    const pos = new Map(S.order.map((k, i) => [k, i]));
+    list.sort((a, b) => (pos.get(a.key) ?? 1e9) - (pos.get(b.key) ?? 1e9));
   }
-  if (p.state === "eligible") return `<div class="plan soon">☾ closing at next check${dry}</div>`;
-  if (p.state === "kept") return `<div class="plan" title="${esc(p.reason)}">📌 kept alive</div>`;
-  if (p.state === "blocked" && p.reason !== "Working") return `<div class="plan" title="${esc(p.reason)}">won't auto-close: ${esc(p.reason)}</div>`;
-  return "";
+  S.order = list.map((a) => a.key);
+  return list;
+}
+
+// One badge for status and auto-close: the small dial fills as the idle limit nears.
+function statePill(a) {
+  const st = stateOf(a), p = a.plan;
+  if (st === "service") return `<span class="pill">Service</span>`;
+  const why = p?.state === "blocked" && p.reason && p.reason !== "Working" ? `Won't auto-close: ${esc(p.reason)}` : "";
+  if (st === "working") return `<span class="pill working"><i></i>Working</span>`;
+  const idle = idleMs(a), dry = S.hib?.config.dryRun ? " (dry run)" : "";
+  const base = st === "unknown" ? "No status" : idle ? `Idle ${dur(idle)}` : "Idle";
+  if (p?.state === "kept") return `<span class="pill" ${tip("Kept alive. It won't be auto-closed.")}>📌 ${base}</span>`;
+  if (p?.state === "eligible") return `<span class="pill soon" ${tip(`${base}<br>Closes at the next check${dry}`)}>Closing${dry}</span>`;
+  if (p?.state === "waiting") {
+    const left = p.closesAt - Date.now(), limit = (S.hib?.config.idleHours || 4) * 3600e3;
+    const f = Math.min(1, Math.max(0, 1 - left / limit));
+    const soon = left < 3600e3;
+    return `<span class="pill ${soon ? "soon" : ""}" ${tip(`${base}<br>Auto-closes in ${dur(left)}${dry}`)}><span class="dial" style="--f:${(f * 100).toFixed(1)}%"></span>${soon ? `Closes in ${dur(left)}` : base}</span>`;
+  }
+  return `<span class="pill" ${why ? tip(why) : ""}>${base}</span>`;
 }
 
 function renderRows() {
+  if (!S.snap) return;
   const list = filtered();
   const maxKb = Math.max(...S.snap.agents.map((a) => a.pssKb), 1);
   $("#empty").hidden = list.length > 0;
-  $("#rows").innerHTML = list
-    .map((a) => {
-      const kidsKb = Math.max(0, a.pssKb - a.self.pssKb);
-      const worst = a.hints.find((h) => h.level === "critical") || a.hints.find((h) => h.level === "serious") || a.hints.find((h) => h.level === "warning");
-      const sub = a.rex?.appMsg || a.rex?.title?.replace(/^[^\w~/]+\s*/, "") || shortPath(a.cwd);
-      return `<article class="agent-card ${S.sel === a.key ? "sel" : ""}" data-key="${a.key}">
-        <div class="row">
-          <div class="agent-id">
-            <div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}
-              <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span>
-              ${worst ? `<span class="flags"><span class="flag ${worst.level}" title="${esc(worst.text)}">${LVL_IC[worst.level]}</span></span>` : ""}
-            </div>
-            <div class="agent-sub" title="${esc(sub)}">${esc(sub)}</div>
-          </div>
-          <div class="where">${esc(where(a))}<div class="muted" title="${esc(a.cwd)}">${esc(shortPath(a.cwd).split("/").slice(-2).join("/"))}</div>${stateBadge(a)}${planLine(a)}</div>
-          <div class="memcell">
-            <div class="v">${fmtKb(a.pssKb)} <span class="muted" style="font-weight:400">· CPU ${fmtPct(a.cpuPct)} · ${a.procCount} procs · ${dur(Date.now() - a.startedAt)}</span></div>
-            <div class="bar" title="Agent process ${fmtKb(a.self.pssKb)} · child processes ${fmtKb(kidsKb)}">
-              <span style="width:${(a.self.pssKb / maxKb) * 100}%;background:${SELF_C}"></span>
-              <span style="width:${(kidsKb / maxKb) * 100}%;background:${appColor(a.app)}"></span>
-            </div>
-          </div>
-          <div class="sparkcell" data-key="${a.key}">${sparkline(a.history)}</div>
-          <div class="actions">
-            <button class="btn small" data-act="analyze">Analyze</button>
-            ${a.rex ? `<button class="btn small ghost" data-act="jump" title="Focus this block in Rex">Jump</button>` : ""}
-            <button class="btn small danger" data-act="kill" title="Stop this agent and all its child processes">Stop</button>
-          </div>
-        </div>
-      </article>`;
-    })
-    .join("");
+  morphList($("#rows"), list.map((a) => {
+    const rank = { critical: 3, serious: 2, warning: 1 };
+    // The idle badge already says an agent is idle; flag only what it doesn't.
+    const worst = a.hints.filter((h) => rank[h.level] && !/^This agent has been \w+ for /.test(h.text)).sort((x, y) => rank[y.level] - rank[x.level])[0];
+    const title = titleOf(a), h = a.history || [];
+    const delta = h.length > 1 ? h[h.length - 1].mem - h[0].mem : 0;
+    const sparkTip = h.length > 1 ? tip(`<b>${delta >= 0 ? "+" : "−"}${fmtKb(Math.abs(delta))}</b> in the last ${dur(h[h.length - 1].t - h[0].t)}<br>Between ${fmtKb(Math.min(...h.map((p) => p.mem)))} and ${fmtKb(Math.max(...h.map((p) => p.mem)))}`) : "";
+    return `<article class="agent ${S.sel === a.key ? "sel" : ""}" data-key="${a.key}">
+      ${avatar(a.app, stateOf(a))}
+      <div class="who">
+        <div class="name"><button class="title" data-act="open">${esc(title)}</button>${worst ? `<span class="flag ${worst.level}" ${tip(esc(worst.text))} aria-label="${esc(worst.text)}">${LVL_IC[worst.level]}</span>` : ""}</div>
+        <div class="sub" title="${esc(shortPath(a.cwd))}">${esc(unique([a.appName !== title && a.appName, folder(a.cwd), where(a)]).join(" · "))}</div>
+      </div>
+      <div class="state">${statePill(a)}</div>
+      <div class="sparkcell" ${sparkTip}>${sparkline(h, appColor(a.app))}</div>
+      <div class="usecell">
+        <div class="use"><b>${fmtKb(a.pssKb)}</b><span>${fmtPct(a.cpuPct)} CPU</span></div>
+        <div class="bar"><span style="width:${((a.pssKb / maxKb) * 100).toFixed(1)}%;background:${appColor(a.app)}"></span></div>
+      </div>
+      <div class="acts">
+        ${a.rex ? `<button class="btn small" data-act="jump" ${tip("Focus this block in Rex")}>Jump</button>` : ""}
+        <button class="btn small danger" data-act="kill" ${tip("Stop this agent and its child processes")}>Stop</button>
+      </div>
+    </article>`;
+  }).join(""));
+  highlight(S.hl);
 }
 
 // ---------------------------------------------------------------- drawer
 function openDrawer(key) {
+  if (S.sel !== key) { S.detail = null; $("#dBody").scrollTop = 0; }
   S.sel = key;
   S.peek = S.peekKey === key ? S.peek : null;
-  $("#drawer").hidden = false;
+  $("#drawer").hidden = $("#scrim").hidden = false;
   history.replaceState(null, "", `#agent=${key}`);
-  $("#dBody").innerHTML = `<p class="muted">Loading…</p>`;
+  const a = agentByKey(key);
+  if (a) drawerTitle(a);
+  if (!S.detail) $("#dBody").innerHTML = `<div class="skel" style="height:80px"></div><div class="skel" style="height:220px"></div>`;
   renderRows();
   loadDetail();
 }
 function closeDrawer() {
   S.sel = null;
   S.detail = null;
-  $("#drawer").hidden = true;
-  history.replaceState(null, "", location.pathname);
+  $("#drawer").hidden = $("#scrim").hidden = true;
+  hideTip();
+  history.replaceState(null, "", S.tab === "live" ? location.pathname : `#${S.tab}`);
   renderRows();
 }
 
@@ -345,127 +473,89 @@ function breakdown(a) {
   // Agent process + top components; the rest folds into "Other". Colors are assigned
   // by component pid order (stable while components live), not by size rank.
   const top = a.components.filter((c) => c.pssKb > 0).slice(0, 6);
-  const rest = a.components.slice(6).reduce((s, c) => s + c.pssKb, 0) + a.components.slice(0, 6).filter((c) => c.pssKb <= 0).reduce((s, c) => s + c.pssKb, 0);
+  const shown = new Set(top.map((c) => c.pid));
+  const rest = a.components.filter((c) => !shown.has(c.pid)).reduce((s, c) => s + c.pssKb, 0);
   // The agent itself wears its app color; components take the remaining slots in order.
   const selfSlot = APP_SLOT[a.app] ?? 8;
   const slots = [1, 2, 3, 4, 5, 6, 7, 8].filter((n) => n !== selfSlot);
   const byPid = [...top].sort((x, y) => x.pid - y.pid);
   const color = new Map(byPid.map((c, i) => [c.pid, `var(--s${slots[i]})`]));
-  const segs = [{ label: `${a.appName} process`, kb: a.self.pssKb, color: appColor(a.app) }, ...top.map((c) => ({ label: c.label, kb: c.pssKb, color: color.get(c.pid), pid: c.pid }))];
+  const segs = [{ label: `${a.appName} itself`, kb: a.self.pssKb, color: appColor(a.app) }, ...top.map((c) => ({ label: c.label, kb: c.pssKb, color: color.get(c.pid) }))];
   if (rest > 0) segs.push({ label: "Other children", kb: rest, color: "var(--other)" });
   return { segs, color };
 }
 
-function memChart(hist, id = "memChart", width = 900) {
-  // Use the real pixel width so the SVG viewBox matches the rendered box and
-  // axis text is never stretched horizontally.
-  const W = Math.max(240, Math.round(width)), Hh = 190, L = W < 420 ? 50 : 58, R = 14, T = 12, B = 26;
-  if (!hist || hist.length < 2) return `<p class="muted">Collecting samples…</p>`;
-  const vals = hist.map((p) => p.mem);
-  const max = Math.max(...vals) * 1.1, min = 0;
-  const t0 = hist[0].t, t1 = hist[hist.length - 1].t;
-  const x = (t) => L + ((t - t0) / Math.max(t1 - t0, 1)) * (W - L - R);
-  const y = (v) => T + (1 - (v - min) / (max - min || 1)) * (Hh - T - B);
-  const ticks = [0, max / 2, max].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmtKb(v)}</text>`).join("");
-  const path = hist.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.mem).toFixed(1)}`).join("");
-  const area = `${path}L${x(t1)},${y(0)}L${x(t0)},${y(0)}Z`;
-  return `<div class="chart" id="${id}" data-l="${L}" data-r="${R}" data-w="${W}">
-    <svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Tracked memory over time">
-      <g class="axis">${ticks}
-        <text x="${L}" y="${Hh - 4}">${dur(t1 - t0)} ago</text><text x="${W - R}" y="${Hh - 4}" text-anchor="end">now</text></g>
-      <path d="${area}" fill="${KIDS_C}" fill-opacity="0.16"/>
-      <path d="${path}" fill="none" stroke="${KIDS_C}" stroke-width="2" vector-effect="non-scaling-stroke"/>
-      <line class="xhair" y1="${T}" y2="${Hh - B}" stroke="var(--axis)" stroke-width="1" vector-effect="non-scaling-stroke" visibility="hidden"/>
-    </svg></div>`;
+function drawerTitle(a) {
+  const title = titleOf(a);
+  morph($("#dTitle"), `${avatar(a.app, stateOf(a))}<div><h2>${esc(title)}</h2><div class="sub">${esc(unique([a.appName !== title && a.appName, where(a)]).join(" · "))}</div></div>${statePill(a)}`);
 }
 
 function renderDrawer() {
   const a = S.detail;
   if (!a) return;
+  drawerTitle(a);
   const { segs, color } = breakdown(a);
   const total = segs.reduce((s, x) => s + x.kb, 0) || 1;
   const g = a.growthKbPerMin;
+  const body = $("#dBody");
+  const hist = a.history || [];
+  const canSave = !!a.plan?.sessionId;
 
-  $("#dTitle").innerHTML = `<h2><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)} <span class="muted" style="font-size:13px;font-weight:400">pid ${a.pid}</span></h2>
-    <div class="muted">${esc(where(a))}${a.rex?.title ? ` · ${esc(a.rex.title)}` : ""}</div>`;
-
-  const scrollTop = $("#dBody").scrollTop;
-  $("#dBody").innerHTML = `
-    <div class="kpis">
-      <div class="kpi"><div class="label">Memory (whole tree)</div><div class="value">${fmtKb(a.pssKb)}</div></div>
-      <div class="kpi"><div class="label">Agent process heap</div><div class="value">${fmtKb(a.self.anonKb)}</div></div>
-      <div class="kpi"><div class="label">CPU</div><div class="value">${fmtPct(a.cpuPct)}</div></div>
-      <div class="kpi"><div class="label">Trend</div><div class="value">${g === null ? "…" : `${g >= 0 ? "+" : "−"}${fmtKb(Math.abs(g))}/min`}</div></div>
-    </div>
+  morph(body, `
     <div class="action-row">
-      ${a.rex ? `<button class="btn" data-dact="jump">Jump to block in Rex</button><button class="btn" data-dact="peek">${S.peek ? "Refresh terminal" : "Show terminal"}</button>` : ""}
-      ${a.plan?.sessionId ? `<button class="btn primary" data-dact="hibernate" title="Save to History and close. You can reopen it later from the History tab.">Hibernate now</button>
-      <button class="btn" data-dact="keep">${a.plan.state === "kept" ? "Allow auto-close" : "📌 Keep alive"}</button>` : ""}
-      <button class="btn danger" data-dact="term">Stop agent (SIGTERM)</button>
-      <button class="btn danger" data-dact="kill">Force kill (SIGKILL)</button>
-      ${a.rex ? `<button class="btn danger" data-dact="close">Close Rex block</button>` : ""}
+      ${a.rex ? `<button class="btn primary" data-dact="jump">Jump to block</button><button class="btn" data-dact="peek">${S.peek ? "Refresh terminal" : "Show terminal"}</button>` : ""}
+      ${canSave ? `<button class="btn" data-dact="hibernate" ${tip("Save to History and close. Reopen it any time.")}>Hibernate</button>
+      <button class="btn" data-dact="keep">${a.plan.state === "kept" ? "Allow auto-close" : "Keep alive"}</button>` : ""}
+      <details class="menu"><summary class="btn danger">Stop…</summary><div class="menu-pop">
+        <button data-dact="term">Stop agent<small>Asks it to exit (SIGTERM)</small></button>
+        <button data-dact="kill">Force kill<small>Ends it immediately (SIGKILL)</small></button>
+        ${a.rex ? `<button data-dact="close">Close Rex block<small>Also closes its shell</small></button>` : ""}
+      </div></details>
     </div>
+    ${S.peek && S.peekKey === a.key ? `<pre class="peek">${esc(S.peek)}</pre>` : ""}
 
-    <h3>Why it's using memory</h3>
-    ${a.hints.length ? a.hints.map((h) => `<div class="insight lvl-${h.level}" style="margin-bottom:6px"><span class="ic">${LVL_IC[h.level]}</span><span>${esc(h.text)}</span></div>`).join("") : `<p class="muted">Nothing unusual found.</p>`}
+    <div class="kpis">
+      <div><b>${fmtKb(a.pssKb)}</b><span>memory</span></div>
+      <div><b>${fmtPct(a.cpuPct)}</b><span>CPU</span></div>
+      <div><b>${g === null ? "…" : Math.abs(g) < 1024 ? "Steady" : `${g >= 0 ? "+" : "−"}${fmtKb(Math.abs(g))}`}</b><span>${g === null || Math.abs(g) < 1024 ? "memory trend" : "per minute"}</span></div>
+      <div><b>${dur(Date.now() - a.startedAt)}</b><span>running</span></div>
+    </div>
+    ${trend(hist, "mem", body.clientWidth - (narrowScreen() ? 32 : 48), 150)}
+    ${a.hints.length ? `<div class="insights">${a.hints.map((h) => `<div class="insight lvl-${h.level}"><span class="ic" aria-hidden="true">${LVL_IC[h.level]}</span><span>${esc(h.text)}</span></div>`).join("")}</div>` : ""}
 
-    <h3>Memory breakdown</h3>
-    <div class="stack" id="stack">${segs.map((s, i) => `<span data-i="${i}" style="width:${(s.kb / total) * 100}%;background:${s.color}"></span>`).join("")}</div>
-    <div class="legend">${segs.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)} · ${fmtKb(s.kb)}</span>`).join("")}</div>
+    <h3>What's using the memory</h3>
+    <div class="seg-bar slim">${segs.map((s, i) => `<span class="seg-part" data-key="s${i}" style="flex-grow:${((s.kb / total) * 1000).toFixed(2)};background:${s.color}" ${tip(`<b>${esc(s.label)}</b><br>${fmtKb(s.kb)} · ${Math.round((s.kb / total) * 100)}%`)}></span>`).join("")}</div>
     <div class="table-wrap"><table class="comp">
-      <thead><tr><th>Component</th><th class="num">Memory</th><th class="num">CPU</th><th class="num">Procs</th><th></th></tr></thead>
+      <thead><tr><th>Component</th><th class="num">Memory</th><th class="num">CPU</th><th class="num">Processes</th><th></th></tr></thead>
       <tbody>
-        <tr><td><span class="dot" style="background:${appColor(a.app)}"></span> ${esc(a.appName)} process itself <span class="cat">agent</span></td><td class="num">${fmtKb(a.self.pssKb)}</td><td class="num">${fmtPct(a.self.cpuPct)}</td><td class="num">1</td><td></td></tr>
-        ${a.components
-          .map(
-            (c) => `<tr><td><span class="dot" style="background:${color.get(c.pid) ?? "var(--other)"}"></span> ${esc(c.label)} <span class="cat">${c.category}${c.hasBrowser ? " · browser" : ""}</span></td>
+        <tr data-key="self"><td>${swatch(appColor(a.app))}${esc(a.appName)} itself</td><td class="num">${fmtKb(a.self.pssKb)}</td><td class="num">${fmtPct(a.self.cpuPct)}</td><td class="num">1</td><td></td></tr>
+        ${a.components.map((c) => `<tr data-key="${c.pid}:${c.startTicks}"><td title="${esc(c.label)}">${swatch(color.get(c.pid) ?? "var(--other)")}${esc(c.label)} <span class="cat">${esc(c.category)}${c.hasBrowser ? ", browser" : ""}</span></td>
           <td class="num">${fmtKb(c.pssKb)}</td><td class="num">${fmtPct(c.cpuPct)}</td><td class="num">${c.procCount}</td>
-          <td class="num"><button class="btn small danger" data-kill-comp="${c.pid}:${c.startTicks}" data-label="${esc(c.label)}" data-n="${c.procCount}" data-kb="${c.pssKb}">Kill</button></td></tr>`,
-          )
-          .join("")}
+          <td class="num"><button class="btn small danger" data-kill-comp="${c.pid}:${c.startTicks}" data-label="${esc(c.label)}" data-n="${c.procCount}" data-kb="${c.pssKb}">Kill</button></td></tr>`).join("")}
       </tbody>
     </table></div>
 
-    <h3>Memory over time</h3>
-    ${memChart(a.history, "memChart", chartWidth($("#dBody"), narrowScreen() ? 30 : 38, 720))}
-
-    ${S.peek && S.peekKey === a.key ? `<h3>Terminal (last lines)</h3><pre class="peek">${esc(S.peek)}</pre>` : ""}
-
-    <h3>Details</h3>
-    <div class="kv">
+    <details class="fold"><summary>Details</summary><div class="kv">
+      <div>Process</div><div class="mono">${a.pid}</div>
       <div>Folder</div><div class="mono">${esc(a.cwd)}</div>
       <div>Command</div><div class="mono">${esc(a.cmd)}</div>
-      <div>Started</div><div>${new Date(a.startedAt).toLocaleString()} (${dur(Date.now() - a.startedAt)} ago)</div>
-      <div>Status</div><div>${esc(a.rex?.appState ?? "—")}${a.rex?.appMsg ? ` · ${esc(a.rex.appMsg)}` : ""}</div>
-      <div>Session</div><div>${a.plan?.sessionId ? `${esc(a.plan.title)} <span class="muted mono">${esc(a.plan.sessionId)}</span>` : `<span class="muted">${esc(a.plan?.reason ?? "unknown")}</span>`}</div>
-      <div>Auto-close</div><div>${a.plan?.state === "waiting" ? `in ${dur(a.plan.closesAt - Date.now())}` : esc(a.plan?.reason ?? "—")}</div>
-      <div>RSS / swap</div><div>${fmtKb(a.rssKb)} RSS (counts shared pages more than once) · ${fmtKb(a.swapKb)} swapped</div>
-      <div>Threads</div><div>${a.threads} threads · ${a.fds >= 0 ? `${a.fds} open files` : ""}</div>
+      <div>Started</div><div>${esc(new Date(a.startedAt).toLocaleString())}</div>
+      <div>Status</div><div>${esc(unique([a.rex?.appState ?? "Not reported", a.rex?.appMsg]).join(" · "))}</div>
+      <div>Session</div><div class="mono">${esc(a.plan?.sessionId ?? "Unknown")}</div>
+      <div>Auto-close</div><div>${a.plan?.state === "waiting" ? `In ${dur(a.plan.closesAt - Date.now())}` : esc(a.plan?.reason ?? "Unknown")}</div>
+      <div>Heap</div><div>${fmtKb(a.self.anonKb)} in the agent process</div>
+      <div>RSS, swap</div><div>${fmtKb(a.rssKb)} RSS (counts shared pages more than once), ${fmtKb(a.swapKb)} swapped</div>
+      <div>Threads</div><div>${a.threads}${a.fds >= 0 ? `, ${a.fds} open files` : ""}</div>
       ${a.rex ? `<div>Rex block</div><div class="mono">${esc(a.rex.blockId)}</div>` : `<div>Parent</div><div>${esc(a.parentDesc)}</div>`}
-    </div>
+    </div></details>
 
-    <h3>Process tree (${a.tree.length})</h3>
+    <details class="fold"><summary>Process tree <span class="count">${a.tree.length}</span></summary>
     <div class="table-wrap"><table class="tree">
-      <thead><tr><th>Process</th><th class="num">PSS</th><th class="num">Heap</th><th class="num">CPU</th><th class="num">PID</th></tr></thead>
-      <tbody>${a.tree
-        .map(
-          (r) => `<tr title="${esc(r.cmd)}"><td class="cmd" style="padding-left:${8 + r.depth * 14}px">${r.depth ? "└ " : ""}<b>${esc(r.name)}</b> <span class="muted">${esc(r.cmd.slice(0, 140))}</span></td>
-          <td class="num" data-label="PSS">${fmtKb(r.pssKb)}</td><td class="num" data-label="Heap">${fmtKb(r.anonKb)}</td><td class="num" data-label="CPU">${fmtPct(r.cpuPct)}</td><td class="num muted" data-label="PID">${r.pid}</td></tr>`,
-        )
-        .join("")}</tbody>
-    </table></div>`;
-  $("#dBody").scrollTop = scrollTop;
-
-  // hover: stacked bar
-  $("#stack").addEventListener("mousemove", (e) => {
-    const i = e.target.dataset?.i;
-    if (i === undefined) return hideTip();
-    const s = segs[i];
-    showTip(e, `<b>${esc(s.label)}</b><br>${fmtKb(s.kb)} · ${Math.round((s.kb / total) * 100)}%`);
-  });
-  $("#stack").addEventListener("mouseleave", hideTip);
-
-  bindChartHover($("#dBody"), a.history);
+      <thead><tr><th>Process</th><th class="num">Memory</th><th class="num">Heap</th><th class="num">CPU</th><th class="num">PID</th></tr></thead>
+      <tbody>${a.tree.map((r) => `<tr data-key="p${r.pid}" title="${esc(r.cmd)}"><td class="cmd" style="padding-left:${8 + r.depth * 14}px">${r.depth ? "└ " : ""}<b>${esc(r.name)}</b> <span class="muted">${esc(r.cmd.slice(0, 140))}</span></td>
+          <td class="num" data-label="Memory">${fmtKb(r.pssKb)}</td><td class="num" data-label="Heap">${fmtKb(r.anonKb)}</td><td class="num" data-label="CPU">${fmtPct(r.cpuPct)}</td><td class="num muted" data-label="PID">${r.pid}</td></tr>`).join("")}</tbody>
+    </table></div></details>`);
+  bindTrend(body, hist, "mem");
 }
 
 // ---------------------------------------------------------------- actions
@@ -475,7 +565,9 @@ function confirmBox(title, html, okLabel = "Confirm") {
     $("#mText").innerHTML = html;
     $("#mOk").textContent = okLabel;
     $("#modal").hidden = false;
-    const done = (v) => { $("#modal").hidden = true; $("#mOk").onclick = $("#mCancel").onclick = null; resolve(v); };
+    const back = document.activeElement;
+    $("#mCancel").focus();
+    const done = (v) => { $("#modal").hidden = true; $("#mOk").onclick = $("#mCancel").onclick = null; back?.focus?.(); resolve(v); };
     $("#mOk").onclick = () => done(true);
     $("#mCancel").onclick = () => done(false);
   });
@@ -503,6 +595,7 @@ async function stopAgent(a, signal = "TERM") {
     signal === "KILL" ? "Force kill agent?" : "Stop agent?",
     `<p><b>${esc(a.appName)}</b> (pid ${a.pid}) in ${esc(where(a))}<br><span class="muted">${esc(shortPath(a.cwd))}</span></p>
      <p>This sends ${signal === "KILL" ? "<b>SIGKILL</b>, which ends it immediately with no chance to save," : "<b>SIGTERM</b>, which asks it to exit,"} to the agent and all <b>${a.procCount - 1}</b> of its child processes (MCP servers, browsers, running tools). That frees about <b>${fmtKb(a.pssKb)}</b>.</p>
+     ${isService(a) ? "" : `<p>It's saved to <b>History</b> first, so you can reopen the conversation later.</p>`}
      ${a.rex?.appState === "working" ? `<p class="flag critical">⛔ This agent is working right now.</p>` : ""}
      ${isService(a) ? `<p class="flag serious">▲ This also stops every agent ${esc(a.appName)} is running. If it runs as a systemd service, it may start again by itself.</p>` : ""}
      ${a.rex ? `<p class="muted">The Rex block stays open and returns to its shell.</p>` : ""}`,
@@ -511,7 +604,7 @@ async function stopAgent(a, signal = "TERM") {
   if (!ok) return;
   try {
     const r = await post("/api/kill", { pid: a.pid, startTicks: a.startTicks, signal });
-    toast(`Sent ${r.signal} to ${r.results.filter((x) => x.ok).length} processes`);
+    toast(isService(a) ? `Sent ${r.signal} to ${r.results.filter((x) => x.ok).length} processes` : "Stopped. It's in History now.");
   } catch (e) { toast(`Failed: ${e.message}`); }
 }
 
@@ -532,11 +625,12 @@ async function killComponent(pid, startTicks, label, n, kb) {
 async function closeBlock(a) {
   const ok = await confirmBox(
     "Close Rex block?",
-    `<p>This closes the Rex terminal block <b>${esc(where(a))}</b> (${esc(a.rex.title || a.rex.blockLabel)}), and with it the shell and everything running in it, including <b>${esc(a.appName)}</b>.</p>`,
+    `<p>This closes the Rex terminal block <b>${esc(where(a))}</b> (${esc(a.rex.title || a.rex.blockLabel)}), and with it the shell and everything running in it, including <b>${esc(a.appName)}</b>.</p>
+     <p>The agent is saved to <b>History</b> first, so you can reopen the conversation later.</p>`,
     "Close block",
   );
   if (!ok) return;
-  try { await post("/api/rex/close", { key: a.key }); toast("Block closed"); closeDrawer(); } catch (e) { toast(`Failed: ${e.message}`); }
+  try { await post("/api/rex/close", { key: a.key }); toast("Block closed. The agent is in History now."); closeDrawer(); } catch (e) { toast(`Failed: ${e.message}`); }
 }
 
 async function jump(a) {
@@ -579,273 +673,276 @@ async function keepAlive(a, keep) {
 async function setCfg(patch) {
   try {
     S.hib.config = await post("/api/hibernate/config", patch);
-    S.hibCfgJson = "";
-    renderHib();
   } catch (e) { toast(`Failed: ${e.message}`); }
+  renderHib(); // on failure this puts the control back
 }
+
+const STEPS = [0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 168];
 
 function renderHib() {
   const h = S.hib;
   if (!h) return;
-  const c = h.config;
-  const agents = S.snap?.agents ?? [];
+  $("#histCount").textContent = h.history.filter((e) => e.status === "hibernated").length || "";
+  if (S.tab === "history") renderHistory();
+  if (S.tab !== "live") return;
+  const c = h.config, agents = S.snap?.agents ?? [];
   const waiting = agents.filter((a) => a.plan?.state === "waiting").sort((x, y) => x.plan.closesAt - y.plan.closesAt);
   const due = agents.filter((a) => a.plan?.state === "eligible");
-  const live = h.history.filter((e) => e.status === "hibernated").length;
-  $("#liveCount").textContent = agents.filter((a) => !isService(a)).length;
-  $("#histCount").textContent = live || "";
-
-  // Don't clobber the hours input while someone is typing in it.
-  const cfgJson = JSON.stringify(c) + due.length + (waiting[0]?.key ?? "") + Math.floor(Date.now() / 60000);
-  if (cfgJson !== S.hibCfgJson && !$("#hibBar").contains(document.activeElement)) {
-    S.hibCfgJson = cfgJson;
-    const next = due.length
-      ? `${due.length} agent${due.length > 1 ? "s" : ""} ${c.dryRun ? "would be closed (dry run)" : "closing at the next check"}`
-      : waiting.length
-        ? `Next: “${esc(waiting[0].plan.title)}” in ${dur(waiting[0].plan.closesAt - Date.now())}`
-        : "No agents waiting to close";
-    $("#hibBar").innerHTML = `
-      <span class="title">☾ Auto-close idle agents</span>
-      <label class="switch hib-on"><input type="checkbox" id="cfgEnabled" ${c.enabled ? "checked" : ""}/> On</label>
-      <label class="switch">after <input type="number" id="cfgHours" min="0.25" max="168" step="0.5" value="${c.idleHours}"/> hours idle</label>
-      <label class="switch" title="Log what would be closed, but close nothing"><input type="checkbox" id="cfgDry" ${c.dryRun ? "checked" : ""}/> Dry run</label>
-      <label class="switch" title="Also close the Rex block once the agent exits (only if nothing else runs in it)"><input type="checkbox" id="cfgBlock" ${c.closeBlock ? "checked" : ""}/> Close Rex block too</label>
-      ${c.enabled && c.dryRun ? `<span class="dry">dry run: nothing is closed</span>` : ""}
-      <span class="next">${c.enabled ? next : "Off"}</span>`;
-  }
-  if (S.tab === "history") renderHistory();
+  const next = due[0] ?? waiting[0];
+  const when = due.length ? (c.dryRun ? "due now" : "closing now") : next ? `in ${dur(next.plan.closesAt - Date.now())}` : "";
+  morph($("#hibBar"), `
+    <label class="switch strong"><input type="checkbox" id="cfgEnabled" ${c.enabled ? "checked" : ""}/><i></i>Auto-close idle agents</label>
+    <div class="stepper ${c.enabled ? "" : "off"}">after
+      <span><button data-step="-1" aria-label="Fewer hours">−</button><input type="number" id="cfgHours" min="0.25" max="168" step="any" value="${c.idleHours}" aria-label="Hours idle before closing"/><button data-step="1" aria-label="More hours">+</button></span>hours</div>
+    <details class="menu"><summary class="btn small ghost">Options</summary><div class="menu-pop up">
+      <label class="switch"><input type="checkbox" id="cfgBlock" ${c.closeBlock ? "checked" : ""}/><i></i><span>Close the Rex block too<small>Only if nothing else runs in it</small></span></label>
+      <label class="switch"><input type="checkbox" id="cfgDry" ${c.dryRun ? "checked" : ""}/><i></i><span>Dry run<small>Log what would close, close nothing</small></span></label>
+    </div></details>
+    ${c.enabled && c.dryRun ? `<span class="pill soon">Dry run</span>` : ""}
+    <span class="next">${!c.enabled ? "" : next ? `Next: <button class="link" data-open="${next.key}">${esc(titleOf(next))}</button> <span>${when}</span>` : "Nothing waiting to close"}</span>`);
 }
 
+// ---------------------------------------------------------------- history
 function renderHistory() {
   const h = S.hib;
+  if (!h) return;
   const closed = h.history || [];
   const freed = closed.reduce((s, e) => s + (e.memKb || 0), 0);
-  const byApp = {};
-  for (const e of closed) byApp[e.appName] = (byApp[e.appName] || 0) + (e.memKb || 0);
-  const recent = [...closed].sort((a, b) => b.hibernatedAt - a.hibernatedAt).slice(0, 8);
-  $("#historyCharts").innerHTML = `
-    <div class="chart-card">
-      <div class="head"><h2>Memory freed by recent closes</h2><span class="muted">${fmtKb(freed)} across ${closed.length}</span></div>
-      ${hbars(recent.map((e) => ({ label: e.title || e.appName, title: e.appName, value: e.memKb || 0, color: appColor(e.app) })), fmtKb)}
-    </div>
-    <div class="chart-card">
-      <div class="head"><h2>Freed by app</h2><span class="muted">${closed.filter((e) => e.status === "hibernated").length} still closed</span></div>
-      ${hbars(Object.entries(byApp).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value, color: appColor(closed.find((e) => e.appName === label)?.app) })), fmtKb)}
-    </div>`;
+  const apps = new Map();
+  for (const e of closed) {
+    const x = apps.get(e.app) || { app: e.app, name: e.appName, kb: 0, n: 0 };
+    x.kb += e.memKb || 0;
+    x.n++;
+    apps.set(e.app, x);
+  }
+  if (S.hApp && !apps.has(S.hApp)) S.hApp = null;
+  const byApp = [...apps.values()].sort((a, b) => b.kb - a.kb);
+  $("#historySummary").hidden = !closed.length;
+  morph($("#historySummary"), `
+    <div class="big"><strong>${fmtKb(freed)}</strong><span>freed by closing ${closed.length} agent${closed.length === 1 ? "" : "s"}</span></div>
+    <div class="seg-bar slim ${S.hApp ? "focus" : ""}">${byApp.filter((x) => x.kb).map((x) => `<button class="seg-part ${S.hApp === x.app ? "hl" : ""}" data-key="${esc(x.app)}" style="flex-grow:${((x.kb / (freed || 1)) * 1000).toFixed(2)};background:${appColor(x.app)}" aria-label="${esc(x.name)}" ${tip(`<b>${esc(x.name)}</b><br>${fmtKb(x.kb)} from ${x.n} closed`)}></button>`).join("")}</div>
+    <div class="chips">${byApp.map((x) => `<button class="chip ${S.hApp === x.app ? "on" : ""}" data-key="${esc(x.app)}" aria-pressed="${S.hApp === x.app}">${badge(x.app)}${esc(x.name)} <span class="count">${x.n}</span></button>`).join("")}</div>`);
+
   const q = $("#hSearch").value.trim().toLowerCase();
   const showResumed = $("#hShowResumed").checked;
-  const whereClosed = (e) => e.whereLabel || (e.rexSessionLabel ? `${e.rexSessionLabel} › W${e.rexWindowIndex}` : e.host || shortPath(e.cwd) || "unknown");
-  const list = h.history.filter((e) => (showResumed || e.status === "hibernated") && (!q || `${e.title} ${e.cwd} ${e.appName} ${e.rexSessionLabel} ${e.whereLabel || ""} ${e.rexBlockTitle || ""} ${e.sessionId}`.toLowerCase().includes(q)));
+  const whereClosed = (e) => e.whereLabel || (e.rexSessionLabel ? `${e.rexSessionLabel} › W${e.rexWindowIndex}` : e.host || "");
+  const list = closed.filter((e) => (showResumed || e.status === "hibernated") && (!S.hApp || e.app === S.hApp) && (!q || `${e.title} ${e.cwd} ${e.appName} ${e.rexSessionLabel} ${e.whereLabel || ""} ${e.rexBlockTitle || ""} ${e.sessionId}`.toLowerCase().includes(q)));
   $("#hEmpty").hidden = list.length > 0;
-  const dbNote = $("#hDb");
-  if (dbNote) dbNote.textContent = h.dbPath ? `Saved on this computer in ${h.dbPath}` : "";
+  $("#hEmpty").textContent = closed.length ? "Nothing in History matches." : "Nothing here yet. Agents that stop or get closed show up here, ready to reopen.";
+  $("#hDb").textContent = h.dbPath ? `Saved on this computer in ${h.dbPath}` : "";
   let lastDay = "";
-  $("#historyList").innerHTML = list
-    .map((e) => {
-      const day = new Date(e.hibernatedAt).toDateString();
-      const header = day !== lastDay ? `<div class="day">${day === new Date().toDateString() ? "Today" : esc(day)}</div>` : "";
-      lastDay = day;
-      const resumed = e.status === "resumed";
-      const closedAt = new Date(e.hibernatedAt).toLocaleString();
-      const ranFor = e.startedAt ? dur(e.hibernatedAt - e.startedAt) : null;
-      return `${header}<div class="hcard ${resumed ? "resumed" : ""}" data-id="${esc(e.id)}">
-        <span class="dot" style="background:${appColor(e.app)}"></span>
-        <div class="main">
-          <div class="htitle">${esc(e.title)}</div>
-          <div class="meta" title="${esc(e.cwd)}">${esc(e.appName)}${e.pid ? ` · pid ${e.pid}` : ""} · ${esc(shortPath(e.cwd))}</div>
-          <div class="meta">Was running in ${esc(whereClosed(e))}${e.rexBlockTitle && e.rexBlockTitle !== e.title && e.rexBlockTitle !== e.appName && !e.rexBlockTitle.endsWith(e.title) ? ` · ${esc(e.rexBlockTitle)}` : ""}${e.blockClosed ? " · Rex block closed" : ""}</div>
-          <div class="meta">${resumed ? `Reopened ${new Date(e.resumedAt).toLocaleString()}` : `${e.trigger === "auto" ? "Auto-closed" : "Closed"} ${esc(closedAt)}`} · idle ${dur(e.hibernatedAt - e.lastActiveAt)} before closing${ranFor ? ` · ran ${ranFor}` : ""} · freed ${fmtKb(e.memKb)}</div>
-        </div>
-        <div class="btns">
-          <button class="btn ${resumed ? "" : "primary"}" data-h="resume">${resumed ? "Open again" : "▶ Resume"}</button>
-          <button class="btn ghost" data-h="copy" title="${esc(e.resumeCmd.join(" "))}">Copy command</button>
-          <button class="btn ghost" data-h="remove" title="Remove from history (the conversation itself is kept)">✕</button>
-        </div>
-      </div>`;
-    })
-    .join("");
-  $("#hibLog").innerHTML = h.log.length
-    ? h.log.map((l) => {
-        const bits = [l.appName, l.title, l.whereLabel, l.cwd ? shortPath(l.cwd) : ""].filter(Boolean);
-        const detail = bits.length && bits.some((b) => !String(l.text).includes(b)) ? `<div class="muted">${esc(bits.join(" · "))}</div>` : "";
-        return `<div><div>${new Date(l.at).toLocaleString()} · ${esc(l.text)}</div>${detail}</div>`;
-      }).join("")
-    : `<div>No activity yet.</div>`;
+  morph($("#historyList"), list.map((e) => {
+    const d = new Date(e.hibernatedAt), day = d.toDateString();
+    const header = day !== lastDay ? `<h3 class="day" data-key="day-${day}">${day === new Date().toDateString() ? "Today" : esc(d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" }))}</h3>` : "";
+    lastDay = day;
+    const resumed = e.status === "resumed", open = S.hOpen.has(e.id);
+    const canResume = Array.isArray(e.resumeCmd) && e.resumeCmd.length > 0;
+    const how = { auto: "Auto-closed", manual: "Hibernated", stop: "Stopped", kill: "Force-killed", block: "Closed with its Rex block", exit: "Stopped" }[e.trigger] || "Closed";
+    const facts = !open ? "" : `<div class="kv">
+      ${[["Folder", shortPath(e.cwd)], ["Ran for", e.startedAt && dur(e.hibernatedAt - e.startedAt)], ["Idle for", e.lastActiveAt && dur(e.hibernatedAt - e.lastActiveAt)], ["Reopened", resumed && e.resumedAt && new Date(e.resumedAt).toLocaleString()], ["Rex block", e.blockClosed && "Closed"], ["Process", e.pid], ["Command", canResume && e.resumeCmd.join(" ")]].filter((x) => x[1]).map(([k, v]) => `<div>${k}</div><div>${esc(v)}</div>`).join("")}</div>
+      <div class="action-row">${canResume ? `<button class="btn small" data-h="copy">Copy command</button>` : ""}<button class="btn small ghost" data-h="remove">Remove from History</button></div>`;
+    return `${header}<article class="hcard ${resumed ? "resumed" : ""} ${open ? "open" : ""}" data-key="${esc(e.id)}">
+      ${avatar(e.app)}
+      <div class="who"><div class="name"><button class="title" data-h="toggle" aria-expanded="${open}">${esc(e.title)}</button></div>
+        <div class="sub">${esc(unique([e.appName !== e.title && e.appName, folder(e.cwd), whereClosed(e)]).join(" · "))}</div></div>
+      <div class="hmeta"><b>${fmtKb(e.memKb || 0)}</b><span>${resumed ? "Reopened" : how} ${esc(clock(resumed && e.resumedAt ? e.resumedAt : e.hibernatedAt))}</span></div>
+      <div class="hbtn">${canResume ? `<button class="btn small ${resumed ? "ghost" : ""}" data-h="resume">${resumed ? "Open again" : "Resume"}</button>` : ""}</div>
+      ${open ? `<div class="hfacts">${facts}</div>` : ""}
+    </article>`;
+  }).join(""));
+  morph($("#hibLog"), h.log.length ? h.log.map((l) => `<div><time>${esc(new Date(l.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</time>${esc(l.text)}</div>`).join("") : `<div>No activity yet.</div>`);
 }
 
-function refillWhen(iso) {
-  if (!iso) return "Refill time unknown";
-  const at = Date.parse(iso);
-  if (!Number.isFinite(at)) return "Refill time unknown";
-  const when = new Date(at).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const left = at - Date.now();
-  if (left <= 0) return `Refill due · ${when}`;
-  return `Refills ${when} · in ${dur(left)}`;
-}
-
-function renderTokenHome() {
-  const el = $("#tokenHome");
-  const notices = S.tokens?.notices || [];
-  if (!notices.length) {
-    el.hidden = true;
-    el.innerHTML = "";
-    return;
-  }
-  el.hidden = false;
-  el.innerHTML = `
-    <div class="head"><h2>Token refill</h2><span class="muted">High usage, or weekly room still left</span></div>
-    <div class="token-home-grid">${notices.map((n) => {
-      const left = Math.max(0, n.percentLeft ?? (100 - n.percent));
-      const used = Math.min(100, Math.max(0, n.percent || 0));
-      const tone = n.kind === "refill" && (n.severity === "critical" || used >= 90) ? "critical" : n.kind === "refill" ? "warning" : "";
-      const value = n.kind === "weekly" ? `${left.toFixed(left >= 10 ? 0 : 1)}% left` : used >= 100 ? "Limit reached" : `${Math.round(used)}% used`;
-      const detail = n.kind === "weekly"
-        ? `${esc(n.label)} · ${Math.round(used)}% used`
-        : `${esc(n.label)} · ${left.toFixed(1)}% left`;
-      return `<article class="tile token-notice ${tone}">
-        <div class="label"><span class="dot" style="background:${appColor(n.app)}"></span>${esc(n.appName)} · ${esc(n.plan)}</div>
-        <div class="value">${esc(value)}</div>
-        <div class="meter" title="${esc(n.label)}"><span style="width:${used}%"></span></div>
-        <div class="sub">${detail}</div>
-        <div class="sub refill">${esc(refillWhen(n.resetsAt))}</div>
-      </article>`;
-    }).join("")}</div>`;
-}
+// ---------------------------------------------------------------- tokens
+const cacheOf = (u) => (u.cacheRead || 0) + (u.cacheWrite || 0);
+const TOK_PARTS = [
+  { key: "input", label: "Input", get: (u) => u.input || 0, color: "var(--s1)" },
+  { key: "output", label: "Output", get: (u) => u.output || 0, color: "var(--s2)" },
+  { key: "cache", label: "Cache", get: cacheOf, color: "var(--s3)" },
+];
 
 function renderTokens() {
   const t = S.tokens;
-  if (!t) return;
-  renderTokenHome();
-  $("#tokCount").textContent = (t.agents || []).length || "";
-  $("#planLimits").innerHTML = (t.plans || []).map((p) => {
-    const worst = [...(p.bars || [])].sort((a, b) => b.percent - a.percent)[0];
-    const tone = worst && (worst.severity === "critical" || worst.percent >= 90) ? "critical" : worst && (worst.severity === "warning" || worst.percent >= 75) ? "warning" : "";
-    const bars = (p.bars || []).map((b) => {
-      const barTone = b.severity === "critical" || b.percent >= 90 ? "critical" : b.severity === "warning" || b.percent >= 75 ? "warning" : "";
-      const reset = b.resetsAt ? ` · resets ${new Date(b.resetsAt).toLocaleString()}` : "";
-      return `<div class="limit-line ${barTone}">
-        <div class="label">${esc(b.label)} · ${Math.round(b.percent)}% used</div>
-        <div class="meter" title="${esc(b.label)}"><span style="width:${Math.min(100, Math.max(0, b.percent))}%"></span></div>
-        <div class="sub">${b.percent >= 100 ? "Limit reached" : `${Math.max(0, 100 - b.percent).toFixed(1)}% left`}${esc(reset)}</div>
-      </div>`;
-    }).join("");
-    const when = p.fetchedAt ? `Updated ${new Date(p.fetchedAt).toLocaleString()}` : "";
-    return `<article class="plan-card">
-      <div class="head"><h2>${esc(p.appName)}</h2><span class="muted">${esc(p.plan)}</span></div>
-      <div class="plan-body">
-        ${worst ? ring(worst.percent, tone) : `<div class="ring" style="display:grid;place-items:center;color:var(--text-secondary);font-size:12px;text-align:center">No meter</div>`}
-        <div>
-          <div class="sub">${esc(p.detail || "")}${p.detail && when ? " · " : ""}${esc(when)}</div>
-          ${bars}
-          ${p.note ? `<div class="sub">${esc(p.note)}</div>` : ""}
-        </div>
-      </div>
-    </article>`;
-  }).join("");
-  const rows = t.agents || [];
-  const charted = rows.filter((a) => a.tokens).sort((a, b) => b.tokens.total - a.tokens.total);
-  $("#tokenCharts").innerHTML = `
-    <div class="chart-card chart-wide">
-      <div class="head"><h2>Tokens by running agent</h2><span class="muted">input, output, and cache</span></div>
-      ${hbars(charted.map((a) => ({
-        label: `${a.appName} · ${a.title}`,
-        title: a.tokens.model || a.title,
-        value: a.tokens.total,
-        parts: [
-          { value: a.tokens.input || 0, color: "var(--s1)" },
-          { value: a.tokens.output || 0, color: "var(--s2)" },
-          { value: (a.tokens.cacheRead || 0) + (a.tokens.cacheWrite || 0), color: "var(--s3)" },
-        ],
-      })), fmtTok)}
-      <div class="legend"><span><i style="background:var(--s1)"></i>input</span><span><i style="background:var(--s2)"></i>output</span><span><i style="background:var(--s3)"></i>cache</span></div>
-    </div>`;
-  $("#tokEmpty").hidden = rows.length > 0;
-  $("#tokenRows").innerHTML = rows.map((a) => {
-    const u = a.tokens;
-    if (!u) return `<tr><td data-label="Agent"><div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)}</div><div class="agent-sub">${esc(a.title)}</div></td><td class="tok-note muted" colspan="6">${esc(a.note || "No token record")}</td></tr>`;
-    return `<tr>
-      <td data-label="Agent"><div class="agent-name"><span class="dot" style="background:${appColor(a.app)}"></span>${esc(a.appName)} <span class="muted" style="font-weight:400;font-size:12px">pid ${a.pid}</span></div><div class="agent-sub" title="${esc(a.title)}">${esc(a.title)}</div></td>
-      <td data-label="Model">${esc(u.model || "—")}</td>
-      <td class="num" data-label="Input">${fmtTok(u.input)}</td>
-      <td class="num" data-label="Output">${fmtTok(u.output)}</td>
-      <td class="num" data-label="Cache" title="read ${u.cacheRead} · write ${u.cacheWrite}">${fmtTok((u.cacheRead || 0) + (u.cacheWrite || 0))}</td>
-      <td class="num" data-label="Total">${fmtTok(u.total)}</td>
-      <td class="num" data-label="Cost">${u.cost == null ? "—" : `$${Number(u.cost).toFixed(2)}`}</td>
-    </tr>`;
-  }).join("");
+  if (!t || S.tab !== "tokens") return;
+  const plans = t.plans || [];
+  const metered = plans.filter((p) => p.bars?.length), bare = plans.filter((p) => !p.bars?.length);
+  morph($("#planLimits"), metered.map((p) => `<article class="card plan-card" data-key="${esc(p.app)}" ${p.fetchedAt ? `title="Checked ${esc(new Date(p.fetchedAt).toLocaleTimeString())}"` : ""}>
+      <header>${avatar(p.app)}<h2>${esc(p.appName)}</h2>${p.plan && p.plan !== p.appName ? `<span class="muted">${esc(p.plan)}</span>` : ""}</header>
+      ${p.bars.map((b) => {
+        const r = refill(b.resetsAt), tone = toneOf(b);
+        return `<div class="limit-line ${tone}" ${r ? tip(`Refills ${esc(r.at)}`) : ""}>
+          <div><span>${tone ? `${LVL_IC[tone]} ` : ""}${esc(b.label)}</span><b>${leftOf(b) <= 0 ? "Limit reached" : `${leftText(b)} left`}</b></div>
+          <div class="meter"><span style="width:${leftOf(b).toFixed(1)}%"></span></div>
+          ${r ? `<small>${r.text}</small>` : ""}
+        </div>`;
+      }).join("")}
+      ${p.note ? `<small>${esc(p.note)}</small>` : ""}
+    </article>`).join("") + (bare.length ? `<div class="bare" data-key="no-meter">${bare.map((p) => `<div class="bare-line">${avatar(p.app)}<div><b>${esc(p.appName)}</b><small ${p.note ? tip(esc(p.note)) : ""}>${esc(p.detail || p.note || p.plan)}</small></div></div>`).join("")}</div>` : ""));
+
+  const rows = (t.agents || []).filter((a) => a.tokens), silent = (t.agents || []).filter((a) => !a.tokens);
+  const val = { input: (u) => u.input, output: (u) => u.output, cache: cacheOf, total: (u) => u.total, cost: (u) => u.cost || 0 };
+  rows.sort((a, b) => val[S.tokSort](b.tokens) - val[S.tokSort](a.tokens));
+  const max = Math.max(...rows.map((a) => a.tokens.total), 1);
+  const cost = rows.some((a) => a.tokens.cost > 0);
+  const th = (k, label, color) => `<th class="num" aria-sort="${S.tokSort === k ? "descending" : "none"}"><button data-sort="${k}" class="${S.tokSort === k ? "on" : ""}">${color ? swatch(color) : ""}${label}</button></th>`;
+  morph($("#tokenTable"), `<div class="section-head"><h2>Tokens by running agent</h2></div>
+    ${rows.length ? `<div class="table-wrap"><table class="tokens">
+      <thead><tr><th>Agent</th><th class="mixcol"></th>${TOK_PARTS.map((p) => th(p.key, p.label, p.color)).join("")}${th("total", "Total")}${cost ? th("cost", "Cost") : ""}</tr></thead>
+      <tbody>${rows.map((a) => {
+        const u = a.tokens;
+        const info = TOK_PARTS.map((p) => `${p.label}: <b>${p.get(u).toLocaleString()}</b> (${Math.round((p.get(u) / (u.total || 1)) * 100)}%)`).join("<br>");
+        return `<tr data-key="${a.key}">
+          <td><div class="cell">${avatar(a.app)}<div class="who"><div class="name"><button class="title">${esc(a.title)}</button></div><div class="sub">${esc(unique([a.appName !== a.title && a.appName, u.model]).join(" · "))}</div></div></div></td>
+          <td class="mixcol" ${tip(info)}><div class="mix" style="width:${Math.max(3, (u.total / max) * 100).toFixed(1)}%">${TOK_PARTS.map((p) => `<span style="flex-grow:${((p.get(u) / (u.total || 1)) * 1000).toFixed(2)};background:${p.color}"></span>`).join("")}</div></td>
+          ${TOK_PARTS.map((p) => `<td class="num" data-label="${p.label}">${fmtTok(p.get(u))}</td>`).join("")}
+          <td class="num" data-label="Total"><b>${fmtTok(u.total)}</b></td>
+          ${cost ? `<td class="num" data-label="Cost">${u.cost == null ? "—" : `$${Number(u.cost).toFixed(2)}`}</td>` : ""}
+        </tr>`;
+      }).join("")}</tbody></table></div>` : `<p class="empty">No running agent has a token record yet.</p>`}
+    ${silent.length ? `<p class="silent">No token record: ${silent.map((a) => `<button class="chip" data-key="${a.key}" ${tip(esc(a.note || "No token record"))}>${badge(a.app)}${esc(a.title)}</button>`).join(" ")}</p>` : ""}`);
 }
 
+$("#tokenTable").addEventListener("click", (e) => {
+  const sort = e.target.closest("[data-sort]");
+  if (sort) { S.tokSort = sort.dataset.sort; return renderTokens(); }
+  const row = e.target.closest("[data-key]");
+  if (row && agentByKey(row.dataset.key)) openDrawer(row.dataset.key);
+});
+
+$("#historySummary").addEventListener("click", (e) => {
+  const app = e.target.closest("[data-key]")?.dataset.key;
+  if (!app) return;
+  S.hApp = S.hApp === app ? null : app;
+  renderHistory();
+});
+
 $("#historyList").addEventListener("click", async (ev) => {
+  const card = ev.target.closest(".hcard");
+  if (!card) return;
+  const id = card.dataset.key;
   const btn = ev.target.closest("[data-h]");
-  if (!btn) return;
-  const id = btn.closest(".hcard").dataset.id;
+  const act = btn?.dataset.h ?? (ev.target.closest(".hfacts") ? null : "toggle");
   const e = S.hib.history.find((x) => x.id === id);
-  if (btn.dataset.h === "resume") {
+  if (!e || !act) return;
+  if (act === "toggle") {
+    S.hOpen.has(id) ? S.hOpen.delete(id) : S.hOpen.add(id);
+    renderHistory();
+  } else if (act === "resume") {
     btn.disabled = true;
     btn.textContent = "Opening…";
     try {
       await post("/api/hibernate/resume", { id });
       toast(`Reopened “${e.title}” in a new Rex window`);
-      S.hib = await fetch("/api/hibernate").then((x) => x.json());
-      renderHistory();
+      S.hib = await getJson("/api/hibernate");
+      renderHib();
     } catch (err) {
       toast(`Couldn't resume: ${err.message}`);
-      btn.disabled = false;
+      renderHistory();
     }
-  } else if (btn.dataset.h === "copy") {
+  } else if (act === "copy") {
     const cmd = `cd ${JSON.stringify(e.cwd)} && ${e.resumeCmd.join(" ")}`;
-    await navigator.clipboard?.writeText(cmd).catch(() => {});
-    toast(`Copied: ${cmd}`);
-  } else if (btn.dataset.h === "remove") {
-    if (!(await confirmBox("Remove from history?", `<p>“${esc(e.title)}” is removed from this list. The conversation itself isn't deleted, so you can still open it with <code>${esc(e.resumeCmd.join(" "))}</code>.</p>`, "Remove"))) return;
-    await post("/api/hibernate/remove", { id });
-    S.hib.history = S.hib.history.filter((x) => x.id !== id);
-    renderHib();
+    try {
+      await navigator.clipboard.writeText(cmd);
+      toast("Command copied");
+    } catch (_) { toast(`Couldn't copy. The command is: ${cmd}`); }
+  } else if (act === "remove") {
+    const again = e.resumeCmd?.length ? `, so you can still open it with <code>${esc(e.resumeCmd.join(" "))}</code>` : "";
+    if (!(await confirmBox("Remove from History?", `<p>“${esc(e.title)}” is removed from this list. The conversation itself isn't deleted${again}.</p>`, "Remove"))) return;
+    try {
+      await post("/api/hibernate/remove", { id });
+      S.hib.history = S.hib.history.filter((x) => x.id !== id);
+      renderHib();
+    } catch (err) { toast(`Failed: ${err.message}`); }
   }
 });
 
+const saveHours = (v) => (v >= 0.25 && v <= 168 ? setCfg({ idleHours: v }) : toast("Enter between 0.25 and 168 hours"));
 $("#hibBar").addEventListener("change", (e) => {
   const id = e.target.id;
   if (id === "cfgEnabled") setCfg({ enabled: e.target.checked });
   if (id === "cfgDry") setCfg({ dryRun: e.target.checked });
   if (id === "cfgBlock") setCfg({ closeBlock: e.target.checked });
-  if (id === "cfgHours") {
-    const v = parseFloat(e.target.value);
-    if (v >= 0.25 && v <= 168) setCfg({ idleHours: v });
-    else toast("Enter between 0.25 and 168 hours");
-  }
+  if (id === "cfgHours") saveHours(parseFloat(e.target.value));
+});
+$("#hibBar").addEventListener("click", (e) => {
+  const open = e.target.closest("[data-open]");
+  if (open) return openDrawer(open.dataset.open);
+  const step = +e.target.closest("[data-step]")?.dataset.step;
+  if (!step) return;
+  const now = S.hib.config.idleHours;
+  const v = step > 0 ? STEPS.find((x) => x > now) : STEPS.findLast((x) => x < now);
+  if (v) saveHours(v);
 });
 
-document.querySelector(".tabs").addEventListener("click", (e) => {
+// ---------------------------------------------------------------- tabs
+function showTab(tab) {
+  S.tab = tab;
+  document.querySelectorAll(".tabs button").forEach((x) => {
+    x.classList.toggle("on", x.dataset.tab === tab);
+    x.dataset.tab === tab ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current");
+  });
+  for (const t of ["live", "tokens", "history"]) $(`#tab-${t}`).hidden = t !== tab;
+  history.replaceState(null, "", tab === "live" ? location.pathname : `#${tab}`);
+  hideTip();
+  if (S.snap) render();
+  renderHib();
+  renderTokens();
+}
+$(".tabs").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-tab]");
-  if (!b) return;
-  S.tab = b.dataset.tab;
-  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
-  $("#tab-live").hidden = S.tab !== "live";
-  $("#tab-tokens").hidden = S.tab !== "tokens";
-  $("#tab-history").hidden = S.tab !== "history";
-  history.replaceState(null, "", S.tab === "live" ? location.pathname : `#${S.tab}`);
-  if (S.tab === "history") renderHistory();
-  if (S.tab === "tokens") renderTokens();
+  if (b) showTab(b.dataset.tab);
 });
-["#hSearch", "#hShowResumed"].forEach((x) => $(x).addEventListener("input", () => S.hib && renderHistory()));
-$("#tokenHome").addEventListener("click", () => document.querySelector('.tabs button[data-tab="tokens"]').click());
-if (location.hash === "#history" || location.hash === "#tokens") setTimeout(() => document.querySelector(`.tabs button[data-tab="${location.hash.slice(1)}"]`).click());
+["#hSearch", "#hShowResumed"].forEach((x) => $(x).addEventListener("input", renderHistory));
 
 // ---------------------------------------------------------------- tooltip
 function showTip(e, html) {
   const t = $("#tooltip");
-  t.innerHTML = html;
+  if (t.innerHTML !== html) t.innerHTML = html;
   t.hidden = false;
   const x = Math.min(e.clientX + 14, window.innerWidth - t.offsetWidth - 8);
-  t.style.left = `${x}px`;
-  t.style.top = `${e.clientY + 14}px`;
+  const y = e.clientY + 18 + t.offsetHeight > window.innerHeight ? e.clientY - t.offsetHeight - 12 : e.clientY + 18;
+  t.style.left = `${Math.max(8, x)}px`;
+  t.style.top = `${Math.max(8, y)}px`;
 }
 const hideTip = () => ($("#tooltip").hidden = true);
+document.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "touch" || e.target.closest?.(".trend")) return;
+  const el = e.target.closest?.("[data-tip]");
+  el ? showTip(e, el.dataset.tip) : hideTip();
+});
+document.addEventListener("focusin", (e) => {
+  const el = e.target.matches(":focus-visible") && e.target.closest("[data-tip]");
+  if (!el) return hideTip();
+  const r = el.getBoundingClientRect();
+  showTip({ clientX: r.left, clientY: r.bottom - 10 }, el.dataset.tip);
+});
+document.documentElement.addEventListener("pointerleave", hideTip);
 
 // ---------------------------------------------------------------- events
+$("#usage").addEventListener("click", (e) => {
+  const metric = e.target.closest("[data-metric]")?.dataset.metric;
+  if (metric) { S.metric = metric; return renderUsage(); }
+  const key = e.target.closest("button.seg-part")?.dataset.key;
+  if (key) openDrawer(key);
+});
+for (const id of ["#usage", "#rows"]) {
+  $(id).addEventListener("pointerover", (e) => {
+    if (e.pointerType === "touch") return;
+    const key = e.target.closest(".seg-part, .agent")?.dataset.key ?? null;
+    if (key !== S.hl) highlight(key);
+  });
+  $(id).addEventListener("pointerleave", () => highlight(null));
+}
+$("#limits").addEventListener("click", (e) => {
+  const app = e.target.closest(".limit")?.dataset.key;
+  if (!app) return;
+  showTab("tokens");
+  const card = document.querySelector(`.plan-card[data-key="${CSS.escape(app)}"]`);
+  card?.scrollIntoView({ block: "nearest" });
+  if (!calm.matches) card?.animate([{ borderColor: "var(--accent)" }, { borderColor: "transparent" }], 1400);
+});
 $("#rows").addEventListener("click", (e) => {
-  const card = e.target.closest("[data-key]");
+  const card = e.target.closest(".agent");
   if (!card) return;
   const a = agentByKey(card.dataset.key);
   const act = e.target.closest("[data-act]")?.dataset.act;
@@ -853,21 +950,6 @@ $("#rows").addEventListener("click", (e) => {
   if (act === "jump") return jump(a);
   openDrawer(card.dataset.key);
 });
-$("#liveCharts").addEventListener("click", (e) => {
-  const bar = e.target.closest(".hbar[data-key]");
-  if (bar) openDrawer(bar.dataset.key);
-});
-$("#rows").addEventListener("mousemove", (e) => {
-  const cell = e.target.closest(".sparkcell");
-  if (!cell) return hideTip();
-  const a = agentByKey(cell.dataset.key);
-  const h = a?.history ?? [];
-  if (h.length < 2) return hideTip();
-  const d = h[h.length - 1].mem - h[0].mem;
-  const vals = h.map((p) => p.mem);
-  showTip(e, `Last ${dur(h[h.length - 1].t - h[0].t)}<br>now <b>${fmtKb(h[h.length - 1].mem)}</b> · change ${d >= 0 ? "+" : "−"}${fmtKb(Math.abs(d))}<br>min ${fmtKb(Math.min(...vals))} · max ${fmtKb(Math.max(...vals))}`);
-});
-$("#rows").addEventListener("mouseleave", hideTip);
 
 $("#dBody").addEventListener("click", (e) => {
   const a = S.detail;
@@ -888,25 +970,60 @@ $("#dBody").addEventListener("click", (e) => {
 });
 
 $("#appFilters").addEventListener("click", (e) => {
-  const b = e.target.closest("button[data-app]");
-  if (!b) return;
-  const app = b.dataset.app;
+  const app = e.target.closest(".chip")?.dataset.key;
+  if (!app) return;
   S.appFilter.has(app) ? S.appFilter.delete(app) : S.appFilter.add(app);
   render();
 });
-["#search", "#idleOnly", "#sortBy"].forEach((s) => $(s).addEventListener("input", () => S.snap && renderRows()));
-$("#dClose").onclick = closeDrawer;
+$("#stateFilters").addEventListener("click", (e) => {
+  const st = e.target.closest("[data-state]")?.dataset.state;
+  if (!st) return;
+  S.state = st;
+  render();
+});
+$("#insights").addEventListener("click", (e) => {
+  if (!e.target.closest("[data-show-idle]")) return;
+  S.state = "idle";
+  $("#sortBy").value = "idle";
+  render();
+  $(".toolbar").scrollIntoView({ block: "nearest", behavior: calm.matches ? "auto" : "smooth" });
+});
+$("#clearFilters").onclick = () => {
+  S.appFilter.clear();
+  S.state = "all";
+  $("#search").value = "";
+  render();
+};
+["#search", "#sortBy"].forEach((s) => $(s).addEventListener("input", renderRows));
+$("#dClose").onclick = $("#scrim").onclick = closeDrawer;
 $("#pauseBtn").onclick = () => {
   S.paused = !S.paused;
-  $("#pauseBtn").textContent = S.paused ? "Resume" : "Pause";
+  setLive("live");
 };
+// Menus close when you click elsewhere or pick an action.
+document.addEventListener("click", (e) => {
+  for (const m of document.querySelectorAll("details.menu[open]")) if (!m.contains(e.target) || e.target.closest("[data-dact]")) m.open = false;
+});
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    const menu = $("details.menu[open]");
     if (!$("#modal").hidden) $("#mCancel").click();
+    else if (menu) menu.open = false;
     else if (S.sel) closeDrawer();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey || !$("#modal").hidden || e.target.closest("input, select, textarea")) return;
+  if (e.key === "/") {
+    const box = S.tab === "history" ? $("#hSearch") : S.tab === "live" ? $("#search") : null;
+    if (box) { e.preventDefault(); if (S.sel) closeDrawer(); box.focus(); }
+  } else if (S.sel && S.tab === "live" && (e.key === "j" || e.key === "k")) {
+    // Step through the list without closing the panel.
+    const next = S.order[S.order.indexOf(S.sel) + (e.key === "j" ? 1 : -1)];
+    if (next) openDrawer(next);
   }
 });
 
+if (location.hash === "#history" || location.hash === "#tokens") showTab(location.hash.slice(1));
 poll();
 // A link from Rex may reuse an open tab with a new hash: follow it.
 addEventListener("hashchange", () => {
@@ -916,9 +1033,6 @@ addEventListener("hashchange", () => {
   }
 });
 addEventListener("resize", () => {
-  if (!S.snap) return;
-  render();
+  if (S.snap) render();
   if (S.detail) renderDrawer();
-  if (S.tab === "history") renderHistory();
-  if (S.tab === "tokens") renderTokens();
 });

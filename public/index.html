@@ -12,96 +12,67 @@
 </head>
 <body>
   <header class="top">
-    <div class="brand">
-      <span class="logo">◆</span>
-      <div>
-        <h1>Agent Monitor</h1>
-        <p class="brand-sub">Memory, limits, and idle agents on this machine</p>
-      </div>
-    </div>
-    <span id="rexChip" class="chip">Rex …</span>
-    <div class="top-right">
-      <span id="updated" class="muted"></span>
-      <button id="pauseBtn" class="btn ghost" title="Pause live updates">Pause</button>
-    </div>
+    <h1><span class="logo" aria-hidden="true">◆</span><span class="brand-name">Agent Monitor</span></h1>
+    <nav class="tabs" aria-label="Views">
+      <button data-tab="live" class="on" aria-current="page">Agents <span id="liveCount" class="count"></span></button>
+      <button data-tab="tokens">Tokens</button>
+      <button data-tab="history">History <span id="histCount" class="count"></span></button>
+    </nav>
+    <button id="pauseBtn" class="live-pill" data-state="live"><i></i><span id="pauseText">Live</span></button>
   </header>
 
   <main>
-    <section id="tiles" class="overview"></section>
-    <section id="tokenHome" class="token-home" hidden></section>
-    <section id="hibBar" class="hibbar"></section>
-
-    <nav class="tabs">
-      <button data-tab="live" class="on">Live <span id="liveCount" class="count"></span></button>
-      <button data-tab="tokens">Tokens <span id="tokCount" class="count"></span></button>
-      <button data-tab="history">History <span id="histCount" class="count"></span></button>
-    </nav>
-
     <section id="tab-live">
+      <div class="hero" id="hero">
+        <section id="usage" class="card usage" aria-label="Memory and CPU by agent"><div class="skel" style="height:260px"></div></section>
+        <section id="limits" class="card limits" aria-label="Plan limits"><div class="skel" style="height:260px"></div></section>
+      </div>
       <section id="insights" class="insights"></section>
-      <section id="liveCharts" class="charts"></section>
-      <section class="panel">
-        <div class="toolbar">
-          <input id="search" type="search" placeholder="Filter by name, folder, session, pid…" />
-          <div id="appFilters" class="seg"></div>
-          <label class="check"><input id="idleOnly" type="checkbox" /> Idle only</label>
-          <select id="sortBy">
-            <option value="mem">Sort: memory</option>
-            <option value="cpu">Sort: CPU</option>
-            <option value="idle">Sort: idle longest</option>
-            <option value="age">Sort: oldest</option>
-            <option value="loc">Sort: Rex location</option>
-          </select>
-        </div>
-        <div id="rows" class="agent-list"></div>
-        <p id="empty" class="muted center" hidden>No agents match.</p>
-      </section>
+
+      <div class="toolbar">
+        <div id="stateFilters" class="seg" role="group" aria-label="Filter by status"></div>
+        <div id="appFilters" class="chips" role="group" aria-label="Filter by app"></div>
+        <label class="search"><input id="search" type="search" placeholder="Search agents" aria-label="Search agents" /><kbd>/</kbd></label>
+        <select id="sortBy" aria-label="Sort agents">
+          <option value="mem">Most memory</option>
+          <option value="cpu">Most CPU</option>
+          <option value="idle">Idle longest</option>
+          <option value="age">Oldest</option>
+          <option value="loc">Rex location</option>
+        </select>
+      </div>
+      <div id="rows" class="agent-list"></div>
+      <p id="empty" class="empty" hidden>No agents match these filters. <button id="clearFilters" class="link">Clear filters</button></p>
+      <section id="hibBar" class="hibbar" aria-label="Auto-close"></section>
     </section>
 
     <section id="tab-tokens" hidden>
       <section id="planLimits" class="plan-grid"></section>
-      <section id="tokenCharts" class="charts"></section>
-      <section class="panel">
-        <table class="agents token-table">
-          <thead>
-            <tr>
-              <th>Agent</th>
-              <th>Model</th>
-              <th class="num">Input</th>
-              <th class="num">Output</th>
-              <th class="num">Cache</th>
-              <th class="num">Total</th>
-              <th class="num">Cost</th>
-            </tr>
-          </thead>
-          <tbody id="tokenRows"></tbody>
-        </table>
-        <p id="tokEmpty" class="muted center" hidden>No running agents to count.</p>
-      </section>
+      <section id="tokenTable"></section>
     </section>
 
     <section id="tab-history" hidden>
-      <section id="historyCharts" class="charts"></section>
-      <div class="toolbar panel" style="margin-bottom:12px">
-        <input id="hSearch" type="search" placeholder="Search history by title or folder…" />
-        <label class="check"><input id="hShowResumed" type="checkbox" checked /> Show reopened</label>
+      <section id="historySummary" class="card hsum"></section>
+      <div class="toolbar">
+        <label class="search grow"><input id="hSearch" type="search" placeholder="Search by title or folder" aria-label="Search history" /><kbd>/</kbd></label>
+        <label class="switch"><input id="hShowResumed" type="checkbox" checked /><i></i>Show reopened</label>
       </div>
       <div id="historyList" class="history"></div>
-      <p id="hEmpty" class="muted center" hidden>Nothing here yet. Agents that are auto-closed or hibernated show up here, and you can reopen them with one click.</p>
-      <p id="hDb" class="muted" style="margin-top:12px"></p>
-      <details class="log" open><summary>Activity log</summary><div id="hibLog"></div></details>
+      <p id="hEmpty" class="empty" hidden></p>
+      <details class="log"><summary>Activity log</summary><div id="hibLog"></div><p id="hDb"></p></details>
     </section>
   </main>
 
-  <aside id="drawer" class="drawer" hidden>
+  <div id="scrim" class="scrim" hidden></div>
+  <aside id="drawer" class="drawer" aria-label="Agent details" hidden>
     <div class="drawer-head">
       <div id="dTitle"></div>
-      <button id="dClose" class="btn ghost" title="Close (Esc)">✕</button>
+      <button id="dClose" class="icon-btn" aria-label="Close details">✕</button>
     </div>
     <div id="dBody" class="drawer-body"></div>
   </aside>
 
-  <div id="modal" class="modal" hidden>
+  <div id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="mTitle" hidden>
     <div class="modal-card">
       <h3 id="mTitle"></h3>
       <div id="mText"></div>
@@ -112,8 +83,9 @@
     </div>
   </div>
 
-  <div id="tooltip" class="tooltip" hidden></div>
-  <div id="toast" class="toast" hidden></div>
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/logos.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

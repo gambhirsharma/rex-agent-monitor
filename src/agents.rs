@@ -38,6 +38,7 @@ static SIGS: LazyLock<Vec<Sig>> = LazyLock::new(|| {
         sig("crush", "Crush", "agent", &["crush"], None, None),
         sig("qwen", "Qwen Code", "agent", &["qwen"], None, Some(r"@qwen-code/")),
         sig("copilot", "Copilot CLI", "agent", &["copilot"], None, Some(r"@github/copilot")),
+        sig("antigravity", "Antigravity", "agent", &["agy", "antigravity"], None, Some(r"antigravity")),
         sig("kiro", "Kiro CLI", "agent", &["kiro-cli", "q"], None, None),
         sig("pi", "pi", "agent", &[], None, Some(r"@mariozechner/pi-coding-agent")),
         sig("ollama", "Ollama", "runtime", &["ollama"], None, None),
@@ -81,12 +82,26 @@ fn is_interpreter(path: &str) -> bool {
     INTERPRETERS.is_match(basename(path))
 }
 
+fn kiro_usage_probe(p: &Proc) -> bool {
+    let named = |s: &str| {
+        let b = basename(s);
+        let b = b.strip_suffix(" (deleted)").unwrap_or(b);
+        b == "kiro-cli" || b == "q"
+    };
+    let is_kiro = named(&p.exe) || p.argv.first().is_some_and(|a| named(a)) || p.comm == "kiro-cli" || p.comm == "q";
+    is_kiro && p.argv.iter().any(|a| a == "acp" || a == "/usage")
+}
+
 fn match_sig(p: &Proc) -> Option<&'static Sig> {
     if p.uid != my_uid() {
         return None;
     }
     // `claude --chrome-native-host` is the browser extension's helper, not a session.
     if p.argv.iter().any(|a| a == "--chrome-native-host") {
+        return None;
+    }
+    // Usage probes started by the monitor are not coding sessions.
+    if kiro_usage_probe(p) {
         return None;
     }
     let mut names: HashSet<String> = HashSet::new();
@@ -913,6 +928,14 @@ mod tests {
         let deleted = proc(13, 1, "opencode", &["x"], "/tmp/opencode (deleted)");
         assert_eq!(match_sig(&deleted).unwrap().id, "opencode");
         assert!(match_sig(&proc(14, 1, "vim", &["vim"], "/usr/bin/vim")).is_none());
+        let agy = proc(15, 1, "agy", &["agy"], "/home/u/.local/bin/agy");
+        assert_eq!(match_sig(&agy).unwrap().id, "antigravity");
+        let copilot = proc(16, 1, "copilot", &["copilot"], "/home/u/.local/bin/copilot");
+        assert_eq!(match_sig(&copilot).unwrap().id, "copilot");
+        let kiro = proc(17, 1, "kiro-cli", &["kiro-cli", "chat"], "/home/u/.local/bin/kiro-cli");
+        assert_eq!(match_sig(&kiro).unwrap().id, "kiro");
+        let probe = proc(18, 1, "kiro-cli", &["kiro-cli", "acp", "--agent-engine=v3"], "/home/u/.local/bin/kiro-cli");
+        assert!(match_sig(&probe).is_none());
     }
 
     #[test]

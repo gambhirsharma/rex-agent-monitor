@@ -79,9 +79,13 @@ fn sample() {
     s.cpu.apply(&mut next);
     let blocks = rex_snap();
     let agents = s.builder.build_agents(&next, &blocks.blocks);
+    let observed = agents.clone();
     *a.snap.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Snap { procs: next, agents });
     s.last_sample_ms = s.last_sample_ms * 0.8 + t0.elapsed().as_secs_f64() * 1000.0 * 0.2; // smoothed
     *lock(&a.last_sample_ms) = s.last_sample_ms;
+    drop(s);
+    // Record agents that vanished since the last sample (Stop, cancel, Ctrl-C, /exit).
+    hib::observe_agents(&observed);
 }
 
 fn refresh_rex() {
@@ -371,6 +375,11 @@ fn handle(req: &mut Request) -> Resp {
                 let Some((agent, is_root)) = loc else {
                     return err(404, "That process isn't part of a tracked agent, or it has already exited.");
                 };
+                // Save History before the process is gone, so a manual Stop still
+                // leaves a resume-able record. Component kills leave the agent running.
+                if is_root {
+                    hib::record_stop(&agent, if sig == libc::SIGKILL { "kill" } else { "stop" });
+                }
                 let results = signal_tree(pid as i32, sig);
                 println!(
                     "[kill] {sig_name} {} pid={} ({}) -> {} procs",
@@ -430,6 +439,7 @@ fn handle(req: &mut Request) -> Resp {
                 } else {
                     let res = rex::close_block(&r.block.session_id, &r.block.block_id);
                     if res.is_ok() {
+                        hib::record_stop(a, "block");
                         println!("[close] rex block {} ({} pid={})", r.block.block_id, a.app_name, a.pid);
                         later(500, || {
                             refresh_rex();
@@ -455,6 +465,7 @@ fn handle(req: &mut Request) -> Resp {
 const EMBEDDED_TEXT: &[(&str, &str, &str)] = &[
     ("index.html", "text/html;charset=utf-8", include_str!("../public/index.html")),
     ("app.js", "text/javascript;charset=utf-8", include_str!("../public/app.js")),
+    ("logos.js", "text/javascript;charset=utf-8", include_str!("../public/logos.js")),
     ("style.css", "text/css;charset=utf-8", include_str!("../public/style.css")),
     ("favicon.svg", "image/svg+xml", include_str!("../public/favicon.svg")),
 ];
