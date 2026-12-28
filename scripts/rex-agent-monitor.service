@@ -1,13 +1,13 @@
 # systemd user service: keeps the monitor (and auto-close) running after logout and reboot.
-# Install:  ./scripts/install-user-service.sh
+# Template: ./scripts/install-user-service.sh fills in @ROOT@ with this checkout's folder.
 # Then open http://127.0.0.1:18742 locally, or this machine's Tailscale address on port 18742.
 [Unit]
 Description=Rex Agent Monitor (AI agent dashboard + auto-close)
 After=default.target
 
 [Service]
-WorkingDirectory=%h/coding/rex-ai-ui
-ExecStart=%h/coding/rex-ai-ui/target/release/rex-agent-monitor
+WorkingDirectory=@ROOT@
+ExecStart=@ROOT@/target/release/rex-agent-monitor
 Restart=always
 RestartSec=3
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin

@@ -25,9 +25,10 @@ pub struct Config {
     pub keep_alive: Vec<String>, // session IDs the user pinned
 }
 
+/// Auto-close starts off: closing someone's agents has to be their choice.
 impl Default for Config {
     fn default() -> Self {
-        Config { enabled: true, idle_hours: 4.0, dry_run: false, close_block: true, keep_alive: vec![] }
+        Config { enabled: false, idle_hours: 4.0, dry_run: false, close_block: true, keep_alive: vec![] }
     }
 }
 
@@ -1219,38 +1220,44 @@ pub fn tick(deps: &dyn Deps) {
     }
 }
 
+/// A minimal agent whose tree is just `pid`.
+#[cfg(test)]
+pub fn test_agent(pid: i32) -> Agent {
+    Agent {
+        key: format!("{pid}:1"),
+        pid,
+        start_ticks: 1,
+        app: "claude-code".into(),
+        app_name: "Claude Code".into(),
+        kind: "agent",
+        cmd: "claude".into(),
+        cwd: "/tmp".into(),
+        started_at: 0.0,
+        pss_kb: 0,
+        rss_kb: 0,
+        swap_kb: 0,
+        cpu_pct: 0.0,
+        proc_count: 1,
+        threads: 1,
+        self_: crate::agents::SelfStats { pss_kb: 0, anon_kb: 0, rss_kb: 0, cpu_pct: 0.0, swap_kb: 0 },
+        components: vec![],
+        rex: None,
+        host: None,
+        parent_desc: String::new(),
+        hints: vec![],
+        history: vec![crate::agents::HistPoint { t: 0.0, mem: 0, cpu: 1.0 }],
+        growth_kb_per_min: None,
+        tree_pids: vec![pid],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agents::HistPoint;
 
     fn agent() -> Agent {
-        Agent {
-            key: "1:1".into(),
-            pid: 1,
-            start_ticks: 1,
-            app: "claude-code".into(),
-            app_name: "Claude Code".into(),
-            kind: "agent",
-            cmd: "claude".into(),
-            cwd: "/tmp".into(),
-            started_at: 0.0,
-            pss_kb: 0,
-            rss_kb: 0,
-            swap_kb: 0,
-            cpu_pct: 0.0,
-            proc_count: 1,
-            threads: 1,
-            self_: crate::agents::SelfStats { pss_kb: 0, anon_kb: 0, rss_kb: 0, cpu_pct: 0.0, swap_kb: 0 },
-            components: vec![],
-            rex: None,
-            host: None,
-            parent_desc: String::new(),
-            hints: vec![],
-            history: vec![HistPoint { t: 0.0, mem: 0, cpu: 1.0 }],
-            growth_kb_per_min: None,
-            tree_pids: vec![1],
-        }
+        test_agent(1)
     }
 
     fn session(status: &'static str, last: f64) -> SessionInfo {
@@ -1260,12 +1267,12 @@ mod tests {
     #[test]
     fn plans() {
         let a = agent();
-        let cfg = Config::default();
+        let cfg = Config { enabled: true, ..Config::default() };
         assert_eq!(plan_with(&a, None, &cfg).state, "blocked");
         assert_eq!(plan_with(&a, Some(&session("busy", 0.0)), &cfg).state, "blocked");
         assert_eq!(plan_with(&a, Some(&session("idle", 0.0)), &cfg).state, "eligible");
         assert_eq!(plan_with(&a, Some(&session("idle", now_ms())), &cfg).state, "waiting");
-        let kept = Config { keep_alive: vec!["s".into()], ..Config::default() };
+        let kept = Config { keep_alive: vec!["s".into()], ..cfg.clone() };
         assert_eq!(plan_with(&a, Some(&session("idle", 0.0)), &kept).state, "kept");
         let off = Config { enabled: false, ..Config::default() };
         assert_eq!(plan_with(&a, Some(&session("idle", 0.0)), &off).state, "off");
@@ -1280,7 +1287,9 @@ mod tests {
     #[test]
     fn config_defaults_and_history_shape() {
         let c: Config = serde_json::from_str(r#"{"idleHours": 2}"#).unwrap();
-        assert!(c.enabled && c.close_block && !c.dry_run && c.idle_hours == 2.0);
+        assert!(!c.enabled && c.close_block && !c.dry_run && c.idle_hours == 2.0);
+        let on: Config = serde_json::from_str(r#"{"enabled": true}"#).unwrap();
+        assert!(on.enabled, "a saved choice survives an upgrade");
         let h: Vec<HistoryEntry> = serde_json::from_str(
             r#"[{"id":"a","app":"claude-code","appName":"Claude Code","sessionId":"x","title":"t","cwd":"/",
                 "rexSessionId":null,"rexSessionLabel":null,"rexWindowIndex":null,"startedAt":1797632160247.5,
@@ -1304,10 +1313,10 @@ mod tests {
             app: "claude-code".into(),
             app_name: "Claude Code".into(),
             session_id: "sess".into(),
-            title: "Email extension UI".into(),
-            cwd: "/home/eagle/coding/astris-bot".into(),
+            title: "Example task".into(),
+            cwd: "/home/user/code/myproject".into(),
             rex_session_id: Some("sid".into()),
-            rex_session_label: Some("astris-bot".into()),
+            rex_session_label: Some("myproject".into()),
             rex_window_index: Some(2),
             started_at: 1.0,
             last_active_at: 2.0,
@@ -1319,9 +1328,9 @@ mod tests {
             status: "hibernated".into(),
             resumed_at: None,
             pid: Some(42),
-            where_label: Some("astris-bot › W2".into()),
+            where_label: Some("myproject › W2".into()),
             rex_block_id: Some("blk".into()),
-            rex_block_title: Some("Email extension UI".into()),
+            rex_block_title: Some("Example task".into()),
             rex_window_label: None,
             host: None,
             block_closed: Some(true),
@@ -1342,15 +1351,15 @@ mod tests {
         );
         let rows = load_history(&conn);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].title, "Email extension UI");
-        assert_eq!(rows[0].where_label.as_deref(), Some("astris-bot › W2"));
+        assert_eq!(rows[0].title, "Example task");
+        assert_eq!(rows[0].where_label.as_deref(), Some("myproject › W2"));
         assert_eq!(rows[0].pid, Some(42));
         assert_eq!(rows[0].block_closed, Some(true));
         assert_eq!(rows[0].resume_cmd, vec!["claude", "--resume", "sess"]);
         let log = load_log(&conn, 10);
         assert_eq!(log.len(), 1);
-        assert_eq!(log[0].title.as_deref(), Some("Email extension UI"));
-        assert_eq!(log[0].where_label.as_deref(), Some("astris-bot › W2"));
+        assert_eq!(log[0].title.as_deref(), Some("Example task"));
+        assert_eq!(log[0].where_label.as_deref(), Some("myproject › W2"));
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("db-wal"));
         let _ = fs::remove_file(path.with_extension("db-shm"));

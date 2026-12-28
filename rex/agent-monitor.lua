@@ -1,7 +1,7 @@
 -- Rex Agent Monitor in the Rex command palette.
 --
 -- Install: link this file next to init.lua and load it there:
---   ln -s ~/coding/rex-ai-ui/rex/agent-monitor.lua ~/.config/rex/agent-monitor.lua
+--   ln -s /path/to/rex-agent-monitor/rex/agent-monitor.lua ~/.config/rex/agent-monitor.lua
 --   require("agent-monitor").setup({ open_url = "http://127.0.0.1:18742" })
 --
 -- Actions (search "Agents" in the palette, or `rex do <name>`):

@@ -27,7 +27,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --release
 
 mkdir -p "$UNIT_DIR"
-sed "s/PORT=18742/PORT=$PORT/" "$ROOT/scripts/rex-agent-monitor.service" > "$UNIT"
+sed -e "s/PORT=18742/PORT=$PORT/" -e "s|@ROOT@|$ROOT|g" "$ROOT/scripts/rex-agent-monitor.service" > "$UNIT"
 
 systemctl --user daemon-reload
 systemctl --user enable --now rex-agent-monitor.service

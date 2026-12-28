@@ -1,0 +1,16 @@
+[Unit]
+Description=Rex Agent Monitor (AI agent dashboard)
+After=default.target
+
+[Service]
+ExecStart=%h/.local/bin/rex-agent-monitor
+Restart=always
+RestartSec=3
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# To change settings, run: systemctl --user edit rex-agent-monitor
+# and add for example:
+#   [Service]
+#   Environment=REX_LISTEN=tailscale
+
+[Install]
+WantedBy=default.target

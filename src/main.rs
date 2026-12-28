@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
-use listen::{bind_http, covers_all_interfaces, http_url, listen_mode, requested_host, requested_port, tailscale_addrs, unique_hosts, ListenMode};
+use listen::{bind_http, covers_all_interfaces, extra_hosts, host_allowed, http_url, listen_mode, requested_host, requested_port, tailscale_addrs, unique_hosts, ListenMode};
 use util::{now_ms, parse_iso_ms, url_decode};
 
 const SAMPLE_MS: u64 = 2000;
@@ -242,6 +242,11 @@ fn vstr_field(body: &Value, k: &str) -> String {
 }
 
 fn handle(req: &mut Request) -> Resp {
+    // Browsers always send Host, so a request without one isn't a website reaching in.
+    let refused = req.headers().iter().find(|h| h.field.equiv("host")).filter(|h| !host_allowed(h.value.as_str(), extra_hosts()));
+    if let Some(h) = refused {
+        return err(403, format!("host {:?} isn't allowed; add it to REX_ALLOWED_HOSTS to open the dashboard with this name", h.value.as_str()));
+    }
     let url = req.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
     let method = req.method().clone();
@@ -272,7 +277,7 @@ fn handle(req: &mut Request) -> Resp {
                 let now = now_ms();
                 let home = regex::Regex::new(r"^/home/[^/]+").unwrap();
                 let mut list: Vec<&Agent> = s.agents.iter().filter(|a| a.kind != "service").collect();
-                list.sort_by(|x, y| y.pss_kb.cmp(&x.pss_kb));
+                list.sort_by_key(|a| std::cmp::Reverse(a.pss_kb));
                 let out: Vec<Value> = list
                     .into_iter()
                     .map(|a| {
@@ -508,9 +513,9 @@ fn static_file(path: &str) -> Resp {
             return Response::from_data(data).with_header(header("content-type", content_type(name)));
         }
     } else if let Some((_, ct, body)) = EMBEDDED_TEXT.iter().find(|(n, _, _)| *n == name) {
-        return Response::from_data(body.as_bytes().to_vec()).with_header(header("content-type", *ct));
+        return Response::from_data(body.as_bytes().to_vec()).with_header(header("content-type", ct));
     } else if let Some((_, ct, body)) = EMBEDDED_BIN.iter().find(|(n, _, _)| *n == name) {
-        return Response::from_data(body.to_vec()).with_header(header("content-type", *ct));
+        return Response::from_data(body.to_vec()).with_header(header("content-type", ct));
     }
     Response::from_data(b"not found".to_vec()).with_status_code(404)
 }
@@ -611,4 +616,76 @@ fn main() {
     }
 
     serve(server);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpStream;
+
+    /// Send one raw request to a real server on a free port; returns (status, whole response).
+    /// Only use routes that don't touch the config or History, which belong to the user.
+    fn request(method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let worker = thread::spawn(move || {
+            let mut req = server.recv().unwrap();
+            let resp = handle(&mut req);
+            req.respond(resp).unwrap();
+        });
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(c, "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}", body.len()).unwrap();
+        let mut raw = Vec::new();
+        c.read_to_end(&mut raw).unwrap();
+        worker.join().unwrap();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        (text.split(' ').nth(1).unwrap().parse().unwrap(), text)
+    }
+
+    const LOCAL: &str = "Host: 127.0.0.1:18742\r\n";
+
+    #[test]
+    fn serves_the_dashboard() {
+        let (status, page) = request("GET", "/", LOCAL, "");
+        assert_eq!(status, 200);
+        assert!(page.contains("Agent Monitor"));
+        for (name, _, _) in EMBEDDED_TEXT {
+            assert_eq!(request("GET", &format!("/{name}"), LOCAL, "").0, 200, "{name}");
+        }
+        assert_eq!(request("GET", "/nope", LOCAL, "").0, 404);
+    }
+
+    #[test]
+    fn refuses_other_host_names() {
+        let evil = "Host: evil.example\r\nx-rex-agents: 1\r\n";
+        assert_eq!(request("GET", "/", evil, "").0, 403);
+        assert_eq!(request("GET", "/api/snapshot", evil, "").0, 403);
+        assert_eq!(request("POST", "/api/kill", evil, "{}").0, 403);
+    }
+
+    #[test]
+    fn changes_need_the_header() {
+        assert_eq!(request("POST", "/api/kill", LOCAL, "{}").0, 403);
+        let with = format!("{LOCAL}x-rex-agents: 1\r\n");
+        // Past the guard, but nothing is tracked, so there's nothing it may signal.
+        let me = std::process::id();
+        for body in ["{}".to_string(), r#"{"pid":1,"startTicks":0}"#.into(), format!(r#"{{"pid":{me},"startTicks":0}}"#)] {
+            assert_eq!(request("POST", "/api/kill", &with, &body).0, 404, "{body}");
+        }
+    }
+
+    #[test]
+    fn only_tracked_processes_can_be_signalled() {
+        let me = std::process::id() as i32;
+        let procs = scan_all();
+        let start = procs[&me].start_ticks;
+        let mut s = Snap { procs, agents: vec![] };
+        assert!(locate(&s, me, start).is_none(), "not part of an agent");
+        s.agents.push(hib::test_agent(me));
+        assert!(locate(&s, me, start).is_some_and(|(_, root)| root));
+        assert!(locate(&s, me, start + 1).is_none(), "the pid was reused");
+        assert!(locate(&s, i32::MAX, start).is_none(), "no such process");
+    }
 }

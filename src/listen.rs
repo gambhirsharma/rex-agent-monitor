@@ -1,6 +1,7 @@
 // Bind the dashboard on localhost and, when asked, on this machine's Tailscale addresses.
 use std::collections::HashSet;
 use std::process::Command;
+use std::sync::OnceLock;
 use tiny_http::Server;
 
 /// Dedicated dashboard port. Unregistered with IANA, outside common dev-server defaults, and below the ephemeral range.
@@ -100,6 +101,44 @@ pub fn is_tailscale_ip(ip: &str) -> bool {
     ip.to_ascii_lowercase().starts_with("fd7a:115c:a1e0:")
 }
 
+/// Is this `Host` header one the dashboard is meant to be opened with?
+///
+/// A website can point its own domain at 127.0.0.1 or a Tailscale address (DNS rebinding) and
+/// then read the dashboard and send it actions as if it were the same site. The browser still
+/// sends that domain as `Host`, so names are checked. IP addresses can't be rebound, and
+/// Tailscale controls every *.ts.net record.
+pub fn host_allowed(header: &str, extra: &[String]) -> bool {
+    let h = header.trim().to_ascii_lowercase();
+    let name = match h.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => h.split(':').next().unwrap_or(""),
+    }
+    .trim_end_matches('.');
+    if name.is_empty() {
+        return false;
+    }
+    name.parse::<std::net::IpAddr>().is_ok()
+        || name == "localhost"
+        || name.ends_with(".localhost")
+        || name.ends_with(".ts.net")
+        || extra.iter().any(|e| e == name)
+}
+
+/// Names allowed besides the built-in ones: this machine's own, `HOST`, and `REX_ALLOWED_HOSTS` (comma-separated).
+pub fn extra_hosts() -> &'static [String] {
+    static E: OnceLock<Vec<String>> = OnceLock::new();
+    E.get_or_init(|| {
+        let own = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        let listed = std::env::var("REX_ALLOWED_HOSTS").unwrap_or_default();
+        std::iter::once(own.as_str())
+            .chain(std::iter::once(requested_host().as_str()))
+            .chain(listed.split(','))
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+}
+
 pub fn unique_hosts(hosts: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -143,13 +182,13 @@ mod tests {
     fn parses_tailscale_addresses_and_skips_link_local() {
         let sample = "\
 1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
-4: tailscale0    inet 100.118.237.109/32 scope global tailscale0\\       valid_lft forever preferred_lft forever
-4: tailscale0    inet6 fd7a:115c:a1e0::1039:ed6e/128 scope global \\       valid_lft forever preferred_lft forever
-4: tailscale0    inet6 fe80::6ccb:38a7:7252:b596/64 scope link stable-privacy proto kernel_ll \\       valid_lft forever preferred_lft forever
+4: tailscale0    inet 100.101.102.103/32 scope global tailscale0\\       valid_lft forever preferred_lft forever
+4: tailscale0    inet6 fd7a:115c:a1e0::1234:5678/128 scope global \\       valid_lft forever preferred_lft forever
+4: tailscale0    inet6 fe80::1/64 scope link stable-privacy proto kernel_ll \\       valid_lft forever preferred_lft forever
 2: wlan0    inet 192.168.1.20/24 scope global wlan0\\       valid_lft forever preferred_lft forever
 ";
         let addrs = parse_ip_addr_output(sample);
-        assert_eq!(addrs, vec!["100.118.237.109".to_string(), "fd7a:115c:a1e0::1039:ed6e".to_string()]);
+        assert_eq!(addrs, vec!["100.101.102.103".to_string(), "fd7a:115c:a1e0::1234:5678".to_string()]);
     }
 
     #[test]
@@ -167,6 +206,17 @@ mod tests {
         assert_eq!(http_url("127.0.0.1", DEFAULT_PORT), "http://127.0.0.1:18742");
         assert_eq!(http_url("fd7a:115c:a1e0::1", DEFAULT_PORT), "http://[fd7a:115c:a1e0::1]:18742");
         assert_eq!(bind_addr("fd7a:115c:a1e0::1", DEFAULT_PORT), "[fd7a:115c:a1e0::1]:18742");
+    }
+
+    #[test]
+    fn only_known_host_names_are_allowed() {
+        let extra = vec!["my-pc".to_string()];
+        for h in ["127.0.0.1:18742", "localhost:18742", "LOCALHOST", "[::1]:18742", "100.64.0.1:18742", "[fd7a:115c:a1e0::1]:18742", "my-pc:18742", "my-pc.tail1234.ts.net:18742", "my-pc.tail1234.ts.net."] {
+            assert!(host_allowed(h, &extra), "{h} should be allowed");
+        }
+        for h in ["", "evil.example", "evil.example:18742", "localhost.evil.example", "127.0.0.1.evil.example", "evilts.net", "ts.net.evil.example", "other-pc"] {
+            assert!(!host_allowed(h, &extra), "{h} should be refused");
+        }
     }
 
     #[test]

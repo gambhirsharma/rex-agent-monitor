@@ -1,12 +1,12 @@
 # Builds the latest commit on main.
 #   makepkg -si
 pkgname=rex-agent-monitor-git
-pkgver=0.2.0
+pkgver=0.0.1
 pkgrel=1
 pkgdesc="Local dashboard for AI coding agents: memory, CPU, idle time and auto-close"
 arch=('x86_64' 'aarch64')
 url="https://github.com/gambhirsharma/rex-agent-monitor"
-license=('custom') # the repository has no license file yet
+license=('MIT')
 depends=('gcc-libs' 'glibc')
 makedepends=('cargo' 'git')
 optdepends=('rex: show which pane each agent runs in, jump to it and resume closed agents'
@@ -49,4 +49,5 @@ package() {
   install -Dm644 packaging/arch/rex-agent-monitor.service -t "$pkgdir/usr/lib/systemd/user"
   install -Dm644 rex/agent-monitor.lua -t "$pkgdir/usr/share/rex-agent-monitor"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/rex-agent-monitor"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
 }

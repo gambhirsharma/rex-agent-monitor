@@ -682,7 +682,7 @@ const STEPS = [0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 168];
 function renderHib() {
   const h = S.hib;
   if (!h) return;
-  $("#histCount").textContent = h.history.filter((e) => e.status === "hibernated").length || "";
+  $("#histCount").textContent = h.history.filter((e) => e.status === "hibernated" && !isHostedExit(e)).length || "";
   if (S.tab === "history") renderHistory();
   if (S.tab !== "live") return;
   const c = h.config, agents = S.snap?.agents ?? [];
@@ -703,15 +703,22 @@ function renderHib() {
 }
 
 // ---------------------------------------------------------------- history
+// Runs T3 Code started and ended by itself. They pile up quickly and nobody closed them.
+const isHostedExit = (e) => e.trigger === "exit" && !!e.host;
+
 function renderHistory() {
   const h = S.hib;
   if (!h) return;
-  const closed = h.history || [];
-  const freed = closed.reduce((s, e) => s + (e.memKb || 0), 0);
+  const all = h.history || [], hosted = all.filter(isHostedExit).length;
+  $("#hHostedWrap").hidden = !hosted;
+  const closed = $("#hShowHosted").checked ? all : all.filter((e) => !isHostedExit(e));
+  // Only memory someone chose to free counts, not agents that exited on their own.
+  const freedBy = closed.filter((e) => e.trigger !== "exit");
+  const freed = freedBy.reduce((s, e) => s + (e.memKb || 0), 0);
   const apps = new Map();
   for (const e of closed) {
     const x = apps.get(e.app) || { app: e.app, name: e.appName, kb: 0, n: 0 };
-    x.kb += e.memKb || 0;
+    if (e.trigger !== "exit") x.kb += e.memKb || 0;
     x.n++;
     apps.set(e.app, x);
   }
@@ -719,8 +726,8 @@ function renderHistory() {
   const byApp = [...apps.values()].sort((a, b) => b.kb - a.kb);
   $("#historySummary").hidden = !closed.length;
   morph($("#historySummary"), `
-    <div class="big"><strong>${fmtKb(freed)}</strong><span>freed by closing ${closed.length} agent${closed.length === 1 ? "" : "s"}</span></div>
-    <div class="seg-bar slim ${S.hApp ? "focus" : ""}">${byApp.filter((x) => x.kb).map((x) => `<button class="seg-part ${S.hApp === x.app ? "hl" : ""}" data-key="${esc(x.app)}" style="flex-grow:${((x.kb / (freed || 1)) * 1000).toFixed(2)};background:${appColor(x.app)}" aria-label="${esc(x.name)}" ${tip(`<b>${esc(x.name)}</b><br>${fmtKb(x.kb)} from ${x.n} closed`)}></button>`).join("")}</div>
+    <div class="big"><strong>${fmtKb(freed)}</strong><span>freed by closing ${freedBy.length} agent${freedBy.length === 1 ? "" : "s"}</span></div>
+    <div class="seg-bar slim ${S.hApp ? "focus" : ""}">${byApp.filter((x) => x.kb).map((x) => `<button class="seg-part ${S.hApp === x.app ? "hl" : ""}" data-key="${esc(x.app)}" style="flex-grow:${((x.kb / (freed || 1)) * 1000).toFixed(2)};background:${appColor(x.app)}" aria-label="${esc(x.name)}" ${tip(`<b>${esc(x.name)}</b><br>${fmtKb(x.kb)} freed`)}></button>`).join("")}</div>
     <div class="chips">${byApp.map((x) => `<button class="chip ${S.hApp === x.app ? "on" : ""}" data-key="${esc(x.app)}" aria-pressed="${S.hApp === x.app}">${badge(x.app)}${esc(x.name)} <span class="count">${x.n}</span></button>`).join("")}</div>`);
 
   const q = $("#hSearch").value.trim().toLowerCase();
@@ -737,7 +744,7 @@ function renderHistory() {
     lastDay = day;
     const resumed = e.status === "resumed", open = S.hOpen.has(e.id);
     const canResume = Array.isArray(e.resumeCmd) && e.resumeCmd.length > 0;
-    const how = { auto: "Auto-closed", manual: "Hibernated", stop: "Stopped", kill: "Force-killed", block: "Closed with its Rex block", exit: "Stopped" }[e.trigger] || "Closed";
+    const how = { auto: "Auto-closed", manual: "Hibernated", stop: "Stopped", kill: "Force-killed", block: "Closed with its Rex block", exit: "Exited" }[e.trigger] || "Closed";
     const facts = !open ? "" : `<div class="kv">
       ${[["Folder", shortPath(e.cwd)], ["Ran for", e.startedAt && dur(e.hibernatedAt - e.startedAt)], ["Idle for", e.lastActiveAt && dur(e.hibernatedAt - e.lastActiveAt)], ["Reopened", resumed && e.resumedAt && new Date(e.resumedAt).toLocaleString()], ["Rex block", e.blockClosed && "Closed"], ["Process", e.pid], ["Command", canResume && e.resumeCmd.join(" ")]].filter((x) => x[1]).map(([k, v]) => `<div>${k}</div><div>${esc(v)}</div>`).join("")}</div>
       <div class="action-row">${canResume ? `<button class="btn small" data-h="copy">Copy command</button>` : ""}<button class="btn small ghost" data-h="remove">Remove from History</button></div>`;
@@ -892,7 +899,7 @@ $(".tabs").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-tab]");
   if (b) showTab(b.dataset.tab);
 });
-["#hSearch", "#hShowResumed"].forEach((x) => $(x).addEventListener("input", renderHistory));
+["#hSearch", "#hShowResumed", "#hShowHosted"].forEach((x) => $(x).addEventListener("input", renderHistory));
 
 // ---------------------------------------------------------------- tooltip
 function showTip(e, html) {
