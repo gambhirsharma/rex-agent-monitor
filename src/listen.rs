@@ -182,13 +182,13 @@ mod tests {
     fn parses_tailscale_addresses_and_skips_link_local() {
         let sample = "\
 1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
-4: tailscale0    inet 100.118.237.109/32 scope global tailscale0\\       valid_lft forever preferred_lft forever
-4: tailscale0    inet6 fd7a:115c:a1e0::1039:ed6e/128 scope global \\       valid_lft forever preferred_lft forever
-4: tailscale0    inet6 fe80::6ccb:38a7:7252:b596/64 scope link stable-privacy proto kernel_ll \\       valid_lft forever preferred_lft forever
+4: tailscale0    inet 100.101.102.103/32 scope global tailscale0\\       valid_lft forever preferred_lft forever
+4: tailscale0    inet6 fd7a:115c:a1e0::1234:5678/128 scope global \\       valid_lft forever preferred_lft forever
+4: tailscale0    inet6 fe80::1/64 scope link stable-privacy proto kernel_ll \\       valid_lft forever preferred_lft forever
 2: wlan0    inet 192.168.1.20/24 scope global wlan0\\       valid_lft forever preferred_lft forever
 ";
         let addrs = parse_ip_addr_output(sample);
-        assert_eq!(addrs, vec!["100.118.237.109".to_string(), "fd7a:115c:a1e0::1039:ed6e".to_string()]);
+        assert_eq!(addrs, vec!["100.101.102.103".to_string(), "fd7a:115c:a1e0::1234:5678".to_string()]);
     }
 
     #[test]

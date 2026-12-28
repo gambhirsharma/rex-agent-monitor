@@ -1313,7 +1313,7 @@ mod tests {
             app: "claude-code".into(),
             app_name: "Claude Code".into(),
             session_id: "sess".into(),
-            title: "Email extension UI".into(),
+            title: "Example task".into(),
             cwd: "/home/user/code/myproject".into(),
             rex_session_id: Some("sid".into()),
             rex_session_label: Some("myproject".into()),
@@ -1330,7 +1330,7 @@ mod tests {
             pid: Some(42),
             where_label: Some("myproject › W2".into()),
             rex_block_id: Some("blk".into()),
-            rex_block_title: Some("Email extension UI".into()),
+            rex_block_title: Some("Example task".into()),
             rex_window_label: None,
             host: None,
             block_closed: Some(true),
@@ -1351,14 +1351,14 @@ mod tests {
         );
         let rows = load_history(&conn);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].title, "Email extension UI");
+        assert_eq!(rows[0].title, "Example task");
         assert_eq!(rows[0].where_label.as_deref(), Some("myproject › W2"));
         assert_eq!(rows[0].pid, Some(42));
         assert_eq!(rows[0].block_closed, Some(true));
         assert_eq!(rows[0].resume_cmd, vec!["claude", "--resume", "sess"]);
         let log = load_log(&conn, 10);
         assert_eq!(log.len(), 1);
-        assert_eq!(log[0].title.as_deref(), Some("Email extension UI"));
+        assert_eq!(log[0].title.as_deref(), Some("Example task"));
         assert_eq!(log[0].where_label.as_deref(), Some("myproject › W2"));
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("db-wal"));

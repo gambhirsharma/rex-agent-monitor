@@ -14,7 +14,7 @@ It's a single Rust binary with the web UI built in. It runs on Linux only for no
 
 ## Install
 
-Download the files from the [Releases page](https://github.com/gambhirsharma/rex-agent-monitor/releases). While the repository is private, you need to be signed in to an account that can open it.
+Download the files from the [Releases page](https://github.com/gambhirsharma/rex-agent-monitor/releases).
 
 **Arch Linux (x86_64)**
 
@@ -158,3 +158,7 @@ rex.bind("ctrl+s>shift+m", "agents_this")
 The list reads `GET /api/brief` from the server's machine, so the monitor has to be running there, and it's shown inside Rex.
 
 Opening the dashboard with a localhost `open_url` runs `rex open`, which forwards the port over the Rex connection, so it also works when the Rex app is on another device. For this, turn on **Remote Control** in the app (Settings > General > Client Info). It lets programs on the Rex server perform actions in the app. Any other `open_url` is opened as is, so that device must be able to reach it.
+
+## License
+
+[MIT](LICENSE). Agent logos are trademarks of their owners, and most come from [LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT). This project isn't affiliated with any of the companies whose tools it shows.
