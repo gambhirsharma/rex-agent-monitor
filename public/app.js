@@ -1007,6 +1007,22 @@ $("#pauseBtn").onclick = () => {
   S.paused = !S.paused;
   setLive("live");
 };
+// Theme button: System -> Light -> Dark. System means no data-theme, so CSS follows the desktop.
+const THEMES = ["system", "light", "dark"];
+const themeNow = () => document.documentElement.dataset.theme || "system";
+function setTheme(theme) {
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  const label = `Theme: ${theme}`;
+  $("#themeBtn").title = label;
+  $("#themeBtn").setAttribute("aria-label", label);
+}
+setTheme(themeNow());
+$("#themeBtn").onclick = () => {
+  const theme = THEMES[(THEMES.indexOf(themeNow()) + 1) % THEMES.length];
+  setTheme(theme);
+  try { localStorage.setItem("theme", theme); } catch { /* storage blocked: lasts until reload */ }
+};
 // Menus close when you click elsewhere or pick an action.
 document.addEventListener("click", (e) => {
   for (const m of document.querySelectorAll("details.menu[open]")) if (!m.contains(e.target) || e.target.closest("[data-dact]")) m.open = false;

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Light theme. The dashboard follows your system theme, and the button at the top right switches between System, Light and Dark.
+
 ## 0.0.1
 
 First release. Linux only (x86_64).
