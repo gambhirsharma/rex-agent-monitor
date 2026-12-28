@@ -1,6 +1,6 @@
 // Token use for running agents, plus the plan limits those agents draw from.
 use crate::agents::Agent;
-use crate::hibernate;
+use crate::{hibernate, procs, util};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
@@ -103,10 +103,12 @@ pub fn report(agents: &[Agent]) -> Report {
     let mut copilot_used = HashSet::new();
     let mut kiro_used = HashSet::new();
     let mut rows = Vec::new();
+    let mut codex_limit = None;
     for a in agents.iter().filter(|a| a.kind != "service") {
         let title = agent_title(a);
         let (tokens, note) = match a.app.as_str() {
             "claude-code" => claude_tokens(a),
+            "codex" => codex_tokens(a, &mut codex_limit),
             "opencode" => opencode_tokens(a),
             "grok" => grok_tokens(a, &title, &grok_sessions, &mut used),
             "antigravity" => antigravity_tokens(a, &agy_sessions, &mut agy_used),
@@ -126,7 +128,10 @@ pub fn report(agents: &[Agent]) -> Report {
         });
     }
     grok_sessions.clear();
-    let plans = vec![claude_plan(), grok_plan(), opencode_plan(), antigravity_plan(), copilot_plan(), kiro_plan()];
+    let mut plans = vec![claude_plan(), grok_plan(), opencode_plan(), antigravity_plan(), copilot_plan(), kiro_plan()];
+    if rows.iter().any(|a| a.app == "codex") {
+        plans.push(codex_plan(codex_limit, util::now_ms()));
+    }
     let notices = homepage_notices(&plans);
     Report { at: crate::util::now_ms(), plans, agents: rows, notices }
 }
@@ -337,6 +342,167 @@ fn sum_claude_transcript(path: &Path) -> Option<TokenUse> {
     }
     tokens.total = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write;
     Some(tokens)
+}
+
+// ------------------------------------------------------------------ Codex
+
+#[derive(Clone, Default)]
+struct CodexRollout {
+    tokens: Option<TokenUse>,
+    limit: Option<(f64, Value)>,
+}
+
+fn codex_tokens(a: &Agent, latest_limit: &mut Option<(f64, Value)>) -> (Option<TokenUse>, Option<String>) {
+    let mut paths = HashSet::new();
+    // The npm launcher is a wrapper around a native child. Follow the actual open
+    // session files from Codex processes in this tree, without guessing by project.
+    for pid in &a.tree_pids {
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        let Ok(exe) = fs::read_link(proc.join("exe")) else { continue };
+        if !matches!(exe.file_name().and_then(|n| n.to_str()), Some("codex" | "codex (deleted)")) {
+            continue;
+        }
+        let Ok(fds) = fs::read_dir(proc.join("fd")) else { continue };
+        paths.extend(fds.flatten().filter_map(|fd| {
+            let path = fs::read_link(fd.path()).ok()?;
+            let name = path.file_name()?.to_str()?;
+            (path.is_absolute() && name.starts_with("rollout-") && name.ends_with(".jsonl")).then_some(path)
+        }));
+    }
+    if !procs::is_alive(a.pid, a.start_ticks) {
+        paths.clear();
+    }
+    let mut rollouts: Vec<_> = paths.iter().filter_map(|path| cached_codex_rollout(path)).collect();
+    for rollout in &rollouts {
+        if let Some((at, limit)) = &rollout.limit {
+            if latest_limit.as_ref().is_none_or(|(best, _)| at > best) {
+                *latest_limit = Some((*at, limit.clone()));
+            }
+        }
+    }
+    match rollouts.len() {
+        0 => (None, Some("No open Codex session log was found.".into())),
+        1 => match rollouts.pop().and_then(|rollout| rollout.tokens) {
+            Some(tokens) => (Some(tokens), None),
+            None => (None, Some("This Codex session has no token totals yet.".into())),
+        },
+        _ => (None, Some("This Codex process has multiple open sessions.".into())),
+    }
+}
+
+fn cached_codex_rollout(path: &Path) -> Option<CodexRollout> {
+    type Cache = HashMap<PathBuf, (std::time::SystemTime, u64, Option<CodexRollout>)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let (modified, len) = (meta.modified().ok()?, meta.len());
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((mtime, size, rollout)) = cache.get(path) {
+        if (*mtime, *size) == (modified, len) {
+            return rollout.clone();
+        }
+    }
+    let rollout = read_codex_rollout(BufReader::new(fs::File::open(path).ok()?));
+    if cache.len() >= 128 {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (modified, len, rollout.clone()));
+    rollout
+}
+
+fn read_codex_rollout(reader: impl BufRead) -> Option<CodexRollout> {
+    let mut rollout = CodexRollout::default();
+    let mut session_id = None;
+    let mut model = None;
+    for line in reader.lines().map_while(Result::ok) {
+        if !["\"session_meta\"", "\"turn_context\"", "\"token_count\""].iter().any(|marker| line.contains(marker)) {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+        let payload = &event["payload"];
+        match event["type"].as_str() {
+            Some("session_meta") => {
+                let source = &payload["source"];
+                if source.get("subagent").is_some() || source.as_str() == Some("subagent") {
+                    return None;
+                }
+                session_id = payload["id"].as_str().or_else(|| payload["session_id"].as_str()).map(String::from);
+            }
+            Some("turn_context") => model = payload["model"].as_str().map(String::from),
+            Some("event_msg") if payload["type"] == "token_count" => {
+                let limit = &payload["rate_limits"];
+                if limit.is_object() && matches!(limit["limit_id"].as_str(), None | Some("codex")) {
+                    if let Some(at) = event["timestamp"].as_str().and_then(util::parse_iso_ms) {
+                        rollout.limit = Some((at, limit.clone()));
+                    }
+                }
+                if let Some(usage) = payload.pointer("/info/total_token_usage") {
+                    let count = |key: &str| usage[key].as_i64().unwrap_or(0).max(0);
+                    let input = count("input_tokens");
+                    let cache_read = count("cached_input_tokens").min(input);
+                    let cache_write = count("cache_write_input_tokens").min(input - cache_read);
+                    let total = count("total_tokens");
+                    if total > 0 {
+                        rollout.tokens = Some(TokenUse {
+                            input: input - cache_read - cache_write,
+                            output: count("output_tokens"),
+                            cache_read,
+                            cache_write,
+                            reasoning: count("reasoning_output_tokens"),
+                            total,
+                            model: model.clone(),
+                            session_id: session_id.clone(),
+                            source: "codex rollout".into(),
+                            ..TokenUse::default()
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    session_id.map(|_| rollout)
+}
+
+fn codex_plan(limit: Option<(f64, Value)>, now: f64) -> PlanLimit {
+    let unavailable = || missing_plan("codex", "Codex", "No current limit reading in the open Codex session logs.".into());
+    let Some((at, limit)) = limit else { return unavailable() };
+    let bars: Vec<_> = ["primary", "secondary"].into_iter().filter_map(|id| {
+        let window = &limit[id];
+        let percent = window["used_percent"].as_f64()?.clamp(0.0, 100.0);
+        let reset = window["resets_at"].as_f64()? * 1000.0;
+        if reset <= now {
+            return None;
+        }
+        let label = match window["window_minutes"].as_i64() {
+            Some(300) => "5-hour session".into(),
+            Some(10080) => "Weekly".into(),
+            Some(minutes) if minutes > 0 && minutes % 60 == 0 => format!("{}-hour window", minutes / 60),
+            Some(minutes) if minutes > 0 => format!("{minutes}-minute window"),
+            _ => capitalize(id),
+        };
+        Some(LimitBar {
+            id: id.into(),
+            label,
+            percent,
+            resets_at: iso_utc_ms(reset),
+            severity: severity_for(percent, false),
+        })
+    }).collect();
+    if bars.is_empty() {
+        return unavailable();
+    }
+    PlanLimit {
+        app: "codex".into(),
+        app_name: "Codex".into(),
+        plan: limit["plan_type"].as_str().map(capitalize).unwrap_or_else(|| "Codex".into()),
+        detail: None,
+        bars,
+        fetched_at: Some(at),
+        note: None,
+    }
 }
 
 // ------------------------------------------------------------------ opencode
@@ -1912,6 +2078,39 @@ fn kiro_i64(v: &Value, keys: &[&str]) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_uses_latest_cumulative_totals_and_unexpired_limits() {
+        let log = r#"
+{"type":"session_meta","payload":{"id":"codex-session","source":"cli"}}
+{"type":"turn_context","payload":{"model":"codex-model"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}}
+{"type":"event_msg","timestamp":"2026-01-02T00:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":10,"output_tokens":25,"reasoning_output_tokens":5,"total_tokens":125}}}}
+{"type":"event_msg","timestamp":"2026-01-02T01:00:00Z","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","plan_type":"pro","primary":{"window_minutes":300,"used_percent":42,"resets_at":1767315600},"secondary":{"window_minutes":10080,"used_percent":12,"resets_at":1767830400}}}}
+{"type":"event_msg","timestamp":"2026-01-02T01:00:01Z","payload":{"type":"token_count","rate_limits":{"limit_id":"other","plan_type":"pro"}}}
+{"type":"event_msg","payload":
+"#;
+        let rollout = read_codex_rollout(log.as_bytes()).unwrap();
+        let tokens = rollout.tokens.unwrap();
+        assert_eq!((tokens.input, tokens.cache_read, tokens.cache_write, tokens.output, tokens.reasoning, tokens.total), (30, 60, 10, 25, 5, 125));
+        assert_eq!(tokens.session_id.as_deref(), Some("codex-session"));
+        assert_eq!(tokens.model.as_deref(), Some("codex-model"));
+        let at = util::parse_iso_ms("2026-01-02T01:00:00Z").unwrap();
+        let plan = codex_plan(rollout.limit.clone(), at - 1.0);
+        assert_eq!(plan.plan, "Pro");
+        assert_eq!(plan.fetched_at, Some(at));
+        assert_eq!(plan.bars.len(), 2);
+        assert_eq!(plan.bars[0].percent, 42.0);
+        let plan = codex_plan(rollout.limit, at);
+        assert_eq!(plan.bars.len(), 1);
+        assert_eq!(plan.bars[0].label, "Weekly");
+    }
+
+    #[test]
+    fn codex_excludes_subagent_rollouts() {
+        let log = r#"{"type":"session_meta","payload":{"id":"child","source":{"subagent":{"thread_spawn":{}}}}}"#;
+        assert!(read_codex_rollout(log.as_bytes()).is_none());
+    }
 
     #[test]
     fn sums_claude_usage_once_per_message() {

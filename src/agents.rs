@@ -29,7 +29,7 @@ static SIGS: LazyLock<Vec<Sig>> = LazyLock::new(|| {
     vec![
         sig("claude-code", "Claude Code", "agent", &["claude"], Some(r"/claude/versions/"), Some(r"@anthropic-ai/claude-code")),
         sig("opencode", "opencode", "agent", &["opencode"], None, None),
-        sig("codex", "Codex", "agent", &["codex"], None, Some(r"@openai/codex")),
+        sig("codex", "Codex", "agent", &["codex"], None, None),
         sig("gemini", "Gemini CLI", "agent", &["gemini"], None, Some(r"@google/gemini-cli")),
         sig("aider", "Aider", "agent", &["aider"], None, None),
         sig("cursor-agent", "Cursor Agent", "agent", &["cursor-agent"], None, None),
@@ -115,6 +115,9 @@ fn match_sig(p: &Proc) -> Option<&'static Sig> {
         if is_interpreter(if p.exe.is_empty() { a0 } else { &p.exe }) {
             if let Some(script) = p.argv[1..].iter().find(|a| !a.starts_with('-')) {
                 names.insert(basename(script).to_string());
+                if script.ends_with("/@openai/codex/bin/codex.js") || script == "@openai/codex/bin/codex.js" {
+                    names.insert("codex".into());
+                }
             }
             if let Some(m) = p.argv.iter().position(|a| a == "-m") {
                 if let Some(next) = p.argv.get(m + 1).filter(|s| !s.is_empty()) {
@@ -936,6 +939,17 @@ mod tests {
         assert_eq!(match_sig(&kiro).unwrap().id, "kiro");
         let probe = proc(18, 1, "kiro-cli", &["kiro-cli", "acp", "--agent-engine=v3"], "/home/u/.local/bin/kiro-cli");
         assert!(match_sig(&probe).is_none());
+    }
+
+    #[test]
+    fn codex_signature_matches_native_and_npm_launchers() {
+        let script = "/usr/lib/node_modules/@openai/codex/bin/codex.js";
+        let native = proc(19, 1, "codex", &["codex", "resume"], "/usr/bin/codex");
+        let npm = proc(20, 1, "node", &["node", script], "/usr/bin/node");
+        let shell = proc(21, 1, "bash", &["bash", "-c", "ls /usr/lib/node_modules/@openai/codex"], "/usr/bin/bash");
+        assert_eq!(match_sig(&native).unwrap().id, "codex");
+        assert_eq!(match_sig(&npm).unwrap().id, "codex");
+        assert!(match_sig(&shell).is_none());
     }
 
     #[test]

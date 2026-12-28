@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex CLI token totals and plan limits from open session logs.
+
 - Light theme. The dashboard follows your system theme, and the button at the top right switches between System, Light and Dark.
 
 ## 0.0.1
