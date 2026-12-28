@@ -1,0 +1,23 @@
+# Packages the prebuilt release binary. Run through scripts/build-arch-package.sh.
+pkgname=rex-agent-monitor
+pkgver=0.0.1
+pkgrel=1
+pkgdesc="Local dashboard for AI coding agents: memory, CPU, idle time and auto-close"
+arch=('x86_64')
+url="https://github.com/gambhirsharma/rex-agent-monitor"
+license=('MIT')
+optdepends=('rex: show which pane each agent runs in, jump to it and resume closed agents'
+            'curl: Rex command palette actions')
+options=('!strip' '!debug')
+install=rex-agent-monitor.install
+source=("$pkgname-$pkgver-linux-x86_64.tar.gz" 'arch.service')
+sha256sums=('SKIP' 'SKIP') # both are local files made by the same build
+
+package() {
+  install -Dm644 arch.service "$pkgdir/usr/lib/systemd/user/rex-agent-monitor.service"
+  cd "$pkgname-$pkgver-linux-x86_64"
+  install -Dm755 rex-agent-monitor -t "$pkgdir/usr/bin"
+  install -Dm644 agent-monitor.lua -t "$pkgdir/usr/share/rex-agent-monitor"
+  install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/rex-agent-monitor"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

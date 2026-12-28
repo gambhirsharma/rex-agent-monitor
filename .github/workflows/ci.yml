@@ -1,0 +1,28 @@
+# One Linux job, only for code that lands on main, to save private-repo Actions minutes.
+name: CI
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", LICENSE, .gitignore]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check scripts and UI syntax
+        run: |
+          for f in public/*.js scripts/*.mjs; do node --check "$f"; done
+          shellcheck scripts/*.sh packaging/linux/install.sh
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

@@ -1342,10 +1342,8 @@ fn sum_copilot_events(path: &Path) -> Option<TokenUse> {
                 }
             }
             "session.shutdown" => shutdown = Some(data.clone()),
-            "session.model_change" => {
-                if tokens.model.is_none() {
-                    tokens.model = data.get("newModel").and_then(Value::as_str).map(String::from);
-                }
+            "session.model_change" if tokens.model.is_none() => {
+                tokens.model = data.get("newModel").and_then(Value::as_str).map(String::from);
             }
             _ => {}
         }
@@ -1356,7 +1354,6 @@ fn sum_copilot_events(path: &Path) -> Option<TokenUse> {
                 for (model, metric) in metrics {
                     if let Some(usage) = metric.get("usage") {
                         add_copilot_usage(&mut tokens, usage);
-                        saw_usage = true;
                     }
                     if tokens.model.is_none() {
                         tokens.model = Some(model.clone());
@@ -1378,11 +1375,7 @@ fn sum_copilot_events(path: &Path) -> Option<TokenUse> {
     if nano > 0.0 {
         tokens.cost = Some(nano / 1_000_000_000.0 * 0.01);
     }
-    if saw_usage || tokens.cost.is_some() || tokens.model.is_some() {
-        Some(tokens)
-    } else {
-        Some(tokens)
-    }
+    Some(tokens)
 }
 
 fn add_copilot_usage(tokens: &mut TokenUse, usage: &Value) {
@@ -2149,8 +2142,8 @@ mod tests {
 
     #[test]
     fn reads_antigravity_conversation_path() {
-        let blob = b"....%file:///home/eagle/coding/circuitsnap.%file:///home/eagle/coding/circuitsnap";
-        assert_eq!(file_uri_path(blob).as_deref(), Some("/home/eagle/coding/circuitsnap"));
+        let blob = b"....%file:///home/user/code/myproject.%file:///home/user/code/myproject";
+        assert_eq!(file_uri_path(blob).as_deref(), Some("/home/user/code/myproject"));
     }
 
     fn pb_key(field: u32, wire: u8) -> Vec<u8> {

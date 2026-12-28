@@ -1,0 +1,36 @@
+# Push a tag such as v0.0.1 to build the downloads and a draft release.
+# Nothing is published until you press Publish on the draft.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check that the tag matches the version, and get its notes
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME doesn't match Cargo.toml version $version"; exit 1; }
+          awk -v h="## $version" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no notes for $version"; exit 1; }
+      - run: cargo test --locked
+      - name: Build the static binary
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -qq -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          scripts/build-release.sh
+      - name: Build and test the Arch package
+        run: scripts/build-arch-package.sh
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -- *.tar.gz *.pkg.tar.zst > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md dist/*.tar.gz dist/*.pkg.tar.zst dist/SHA256SUMS

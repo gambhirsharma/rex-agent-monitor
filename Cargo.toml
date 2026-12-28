@@ -1,6 +1,7 @@
 [package]
 name = "rex-agent-monitor"
-version = "0.2.0"
+version = "0.0.1"
+license = "MIT"
 edition = "2021"
 description = "Local dashboard for AI coding agents running on this machine and in Rex: memory, CPU, and what's behind it."
 publish = false

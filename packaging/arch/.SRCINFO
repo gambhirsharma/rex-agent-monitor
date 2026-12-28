@@ -1,12 +1,12 @@
 pkgbase = rex-agent-monitor-git
 	pkgdesc = Local dashboard for AI coding agents: memory, CPU, idle time and auto-close
-	pkgver = 0.2.0
+	pkgver = 0.0.1
 	pkgrel = 1
 	url = https://github.com/gambhirsharma/rex-agent-monitor
 	install = rex-agent-monitor.install
 	arch = x86_64
 	arch = aarch64
-	license = custom
+	license = MIT
 	makedepends = cargo
 	makedepends = git
 	depends = gcc-libs

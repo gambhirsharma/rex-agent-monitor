@@ -115,7 +115,7 @@ pub fn parse_iso_ms(s: &str) -> Option<f64> {
 
 /// Local date/time for log lines, e.g. `2026-12-20 14:27:51`.
 pub fn local_time_string(ms: f64) -> String {
-    let t = (ms / 1000.0) as libc::time_t;
+    let t = (ms / 1000.0) as _; // time_t, whose name libc deprecates on musl
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
         return format!("{ms}");

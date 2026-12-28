@@ -2,30 +2,78 @@
 
 A local dashboard for every AI coding agent on this machine (Claude Code, opencode, Codex, Gemini CLI, Antigravity, Aider, Goose, Amp, Crush, Qwen, Copilot, Kiro, Cursor Agent, plus Ollama/llama.cpp runtimes). Charts show RAM, memory and CPU by agent, plan limits, token use, and memory freed by auto-close. Each agent's memory and CPU are broken down, and you can stop the agents you don't need.
 
-It's a single Rust binary with the web UI built in (about 9 MB of memory while running).
+![The Agents tab: memory in use, plan limits left, and each running agent](docs/screenshots/agents.png)
+
+| Tokens | History | Phone |
+|---|---|---|
+| ![Plan limits and tokens per agent](docs/screenshots/tokens.png) | ![Closed agents, ready to resume](docs/screenshots/history.png) | ![The dashboard on a phone](docs/screenshots/phone.png) |
+
+*Screenshots use made-up data.*
+
+It's a single Rust binary with the web UI built in. It runs on Linux only for now, because it reads processes from `/proc`.
+
+## Install
+
+Download the files from the [Releases page](https://github.com/gambhirsharma/rex-agent-monitor/releases). While the repository is private, you need to be signed in to an account that can open it.
+
+**Arch Linux (x86_64)**
 
 ```sh
-cargo build --release
-./target/release/rex-agent-monitor   # then open http://127.0.0.1:18742
-cargo test                           # unit tests
+sudo pacman -U rex-agent-monitor-0.0.1-1-x86_64.pkg.tar.zst
+systemctl --user enable --now rex-agent-monitor
 ```
 
-Settings come from environment variables: `PORT` (default 18742, the dashboard's dedicated port), `HOST` (default 127.0.0.1), `REX_LISTEN` (`local` by default; `tailscale` also binds this machine's Tailscale addresses so other devices on the tailnet can open the dashboard), `REX_BIN`, `REX_SERVER` (the Rex host label to query instead of the local server), `REX_AGENTS_DATA` (where config and History are kept; default `data/` in this folder, or `~/.local/state/rex-agent-monitor/` for the Arch package), and `REX_AGENTS_PUBLIC` (serve the UI from this folder instead of the built-in copy, handy while editing `public/`). If `PORT` is already taken, the server exits instead of sharing that port.
+Remove it with `sudo pacman -R rex-agent-monitor`.
 
-## Install on Arch Linux
+**Any other Linux distro (x86_64)**
+
+```sh
+tar xzf rex-agent-monitor-0.0.1-linux-x86_64.tar.gz
+cd rex-agent-monitor-0.0.1-linux-x86_64
+./install.sh               # installs to ~/.local/bin and starts a user service, no root needed
+./install.sh --uninstall   # removes it again
+```
+
+Then open http://127.0.0.1:18742. Config and History are kept in `~/.local/state/rex-agent-monitor/`.
+
+To check a download, put `SHA256SUMS` next to it and run `sha256sum -c --ignore-missing SHA256SUMS`.
+
+**Latest `main` on Arch**
 
 ```sh
 git clone https://github.com/gambhirsharma/rex-agent-monitor.git
 cd rex-agent-monitor/packaging/arch
 makepkg -si
-systemctl --user enable --now rex-agent-monitor   # then open http://127.0.0.1:18742
-# Optional Tailscale access: add Environment=REX_LISTEN=tailscale to the user service, then
-# systemctl --user daemon-reload && systemctl --user restart rex-agent-monitor
 ```
 
-This builds the latest commit on `main` as `rex-agent-monitor-git`. To update, run `git pull` and `makepkg -si` again, then restart the service. Remove it with `sudo pacman -R rex-agent-monitor-git`.
+This builds `rex-agent-monitor-git`. To update, run `git pull` and `makepkg -si` again, then restart the service.
 
-The package keeps config and History in `~/.local/state/rex-agent-monitor/`, and puts the Rex palette script in `/usr/share/rex-agent-monitor/agent-monitor.lua`. Auto-close is on by default (see below).
+## Settings
+
+Set these as environment variables. For the service, run `systemctl --user edit rex-agent-monitor`, add them under `[Service]` as `Environment=NAME=value`, then restart it.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PORT` | `18742` | Port to listen on. If it's taken, the server exits instead of sharing it. |
+| `HOST` | `127.0.0.1` | Address to listen on. |
+| `REX_LISTEN` | `local` | `tailscale` also listens on this machine's Tailscale addresses, so other devices on the tailnet can open the dashboard. |
+| `REX_ALLOWED_HOSTS` | none | Extra host names the dashboard may be opened with, separated by commas. IP addresses, `localhost`, this machine's name and `*.ts.net` always work. |
+| `REX_BIN` | `rex` | The Rex command to run. |
+| `REX_SERVER` | local server | The Rex host label to query instead of the local server. |
+| `REX_AGENTS_DATA` | see below | Where config and History are kept. |
+| `REX_AGENTS_PUBLIC` | built-in copy | Serve the UI from this folder instead, handy while editing `public/`. |
+
+Data is kept in `~/.local/state/rex-agent-monitor/` for the downloads and packages, and in `data/` when you build from source yourself.
+
+## Development
+
+```sh
+cargo run --release                          # then open http://127.0.0.1:18742
+cargo test && cargo clippy --all-targets     # what CI checks on main
+node scripts/demo-server.mjs                 # the UI with made-up data, on port 18799
+```
+
+To release: update the version in `Cargo.toml` and `packaging/`, add notes to `CHANGELOG.md`, then push a matching tag such as `v0.0.1`. GitHub Actions builds the downloads into a draft release for you to publish.
 
 ## How it works
 
@@ -50,13 +98,14 @@ Safety measures:
 - Every action asks for confirmation first.
 - The server only signals PIDs that are currently inside a tracked agent tree, and it checks the process start time so a reused PID can't be hit.
 - Any request that changes something needs an `x-rex-agents: 1` header, which stops other websites from triggering actions through your browser.
+- Requests that use an unknown host name are refused. This stops a website from pointing its own domain at your computer to reach the dashboard (DNS rebinding).
 - By default the server listens on localhost only. With `REX_LISTEN=tailscale` it also listens on this machine's Tailscale addresses, so any device on the same tailnet can open the dashboard and use its actions.
 
 Deep link to an agent's analysis: `http://127.0.0.1:18742/#agent=<pid>:<starttime>`.
 
 ## Auto-close idle agents and History
 
-Agents that have been idle for longer than the threshold (default **4 h**) are closed automatically, and each one is saved to the **History** tab. A manual **Stop**, **Force kill**, or **Close Rex block** is saved the same way. If you cancel a run, press Ctrl-C, or the agent otherwise exits, the monitor records that too once the process is gone. History shows the chat title, which agent it was, the folder, where it ran in Rex, when it was closed, how long it had been idle, and how much memory closing it freed. Click **▶ Resume** to reopen the same conversation in a new window in the same Rex session (`claude --resume <id>` / `opencode -s <id>` / `kiro-cli --resume-id <id>`). Agents whose session can't be identified still appear in History, without Resume.
+Auto-close is **off** until you turn it on in the bar under the Agents list. Once it's on, agents that have been idle for longer than the threshold (default **4 h**) are closed automatically, and each one is saved to the **History** tab. A manual **Stop**, **Force kill**, or **Close Rex block** is saved the same way. If you cancel a run, press Ctrl-C, or the agent otherwise exits, the monitor records that too once the process is gone. History shows the chat title, which agent it was, the folder, where it ran in Rex, when it was closed, how long it had been idle, and how much memory closing it freed. Click **▶ Resume** to reopen the same conversation in a new window in the same Rex session (`claude --resume <id>` / `opencode -s <id>` / `kiro-cli --resume-id <id>`). Agents whose session can't be identified still appear in History, without Resume. Runs that T3 Code started and ended by itself are hidden unless you turn on **Show T3 Code runs**, and agents that exited on their own don't count towards the memory freed.
 
 - **Idle** means the agent reports itself idle: Claude Code through `~/.claude/sessions/<pid>.json`, opencode through its `session_v2` table and Rex's program status. The threshold counts from its last state change.
 - **Never closed:**
@@ -72,7 +121,7 @@ Agents that have been idle for longer than the threshold (default **4 h**) are c
 - **Hibernate** in an agent's details does the same thing manually.
 - **Stop** in the Agents list, **Stop agent** / **Force kill** in an agent's details, and cancelling or exiting the agent yourself all write a History entry as well. The conversation stays on disk; History is the list of closed runs.
 
-The checks only run while the server is running. To keep it running after logout or a reboot, and to open it from other devices on Tailscale, install the user service:
+The checks only run while the server is running. The downloads and packages come with a user service. If you build from source and want the service to run your checkout, with Tailscale access on, use:
 
 ```sh
 ./scripts/install-user-service.sh
@@ -95,7 +144,8 @@ Open `http://127.0.0.1:18742` on this computer, or `http://<tailscale-ip>:18742`
 Install:
 
 ```sh
-ln -s ~/coding/rex-ai-ui/rex/agent-monitor.lua ~/.config/rex/agent-monitor.lua
+# Arch package; otherwise use the agent-monitor.lua from the download, or rex/agent-monitor.lua in this repo
+ln -s /usr/share/rex-agent-monitor/agent-monitor.lua ~/.config/rex/agent-monitor.lua
 ```
 
 ```lua

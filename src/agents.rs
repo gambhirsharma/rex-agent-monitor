@@ -439,7 +439,7 @@ impl Builder {
                 }
             }
             add_components(pid, 0, c, procs, children, &cand, &mem, &mut components);
-            components.sort_by(|a, b| b.pss_kb.cmp(&a.pss_kb));
+            components.sort_by_key(|c| std::cmp::Reverse(c.pss_kb));
 
             let self_mem = mem[&pid];
             let block = find_block(pid);
@@ -515,7 +515,7 @@ impl Builder {
         for a in agents.iter_mut() {
             a.hints = analyze(a);
         }
-        agents.sort_by(|a, b| b.pss_kb.cmp(&a.pss_kb));
+        agents.sort_by_key(|a| std::cmp::Reverse(a.pss_kb));
         agents
     }
 
@@ -860,7 +860,7 @@ pub fn global_insights(all: &[Agent], sys: &SystemMem) -> Vec<Hint> {
             }
         }
     }
-    groups.sort_by(|x, y| y.2.cmp(&x.2));
+    groups.sort_by_key(|g| std::cmp::Reverse(g.2));
     for (label, n, kb, browser) in groups {
         if n >= 2 && kb > 200 * 1024 {
             out.push(hint(
